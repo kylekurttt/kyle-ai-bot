@@ -146,11 +146,11 @@ def call_cloudflare_image(prompt):
     chunks = []
     for name, value in fields.items():
         chunks.append(
-            f"--{boundary}\\r\\n"
-            f'Content-Disposition: form-data; name="{name}"\\r\\n\\r\\n'
-            f"{value}\\r\\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            f"{value}\r\n"
         )
-    chunks.append(f"--{boundary}--\\r\\n")
+    chunks.append(f"--{boundary}--\r\n")
     body = "".join(chunks).encode("utf-8")
 
     url = (
