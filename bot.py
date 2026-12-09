@@ -647,7 +647,7 @@ async def handle_text(message: Message):
 
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
-                caption=f"✨ Готово!\\nОсталось бесплатных генераций: {remaining}"
+                caption=f"✨ Готово!\nОсталось бесплатных генераций: {remaining}"
             )
             await status.delete()
 
