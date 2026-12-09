@@ -7,6 +7,8 @@ import urllib.request
 import urllib.error
 import socket
 import time
+import base64
+import uuid
 from urllib.parse import urlencode
 
 from aiogram import Bot, Dispatcher, F
@@ -15,7 +17,8 @@ from aiogram.types import (
     Message,
     CallbackQuery,
     InlineKeyboardButton,
-    InlineKeyboardMarkup
+    InlineKeyboardMarkup,
+    BufferedInputFile
 )
 
 # ========== НАСТРОЙКИ ==========
@@ -32,6 +35,10 @@ GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-flash-latest"
 )
+
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN")
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+CLOUDFLARE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 
 DB = "kyle_ai.db"
 
@@ -94,6 +101,99 @@ def get_free_photos(user_id):
         ).fetchone()
 
     return row[0] if row else 3
+
+
+def reserve_free_photo(user_id):
+    with sqlite3.connect(DB) as conn:
+        cursor = conn.execute(
+            """UPDATE users
+               SET free_photos = free_photos - 1
+               WHERE user_id = ? AND free_photos > 0""",
+            (user_id,)
+        )
+        if cursor.rowcount == 0:
+            return None
+        row = conn.execute(
+            "SELECT free_photos FROM users WHERE user_id = ?",
+            (user_id,)
+        ).fetchone()
+        return row[0]
+
+
+def refund_free_photo(user_id):
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "UPDATE users SET free_photos = free_photos + 1 WHERE user_id = ?",
+            (user_id,)
+        )
+
+
+# ========== CLOUDFLARE IMAGE API ==========
+
+def call_cloudflare_image(prompt):
+    if not CLOUDFLARE_API_TOKEN or not CLOUDFLARE_ACCOUNT_ID:
+        raise RuntimeError(
+            "Не заданы CLOUDFLARE_API_TOKEN или CLOUDFLARE_ACCOUNT_ID в Railway."
+        )
+
+    boundary = "----KYLEAI" + uuid.uuid4().hex
+    fields = {
+        "prompt": prompt,
+        "width": "1024",
+        "height": "1024"
+    }
+
+    chunks = []
+    for name, value in fields.items():
+        chunks.append(
+            f"--{boundary}\\r\\n"
+            f'Content-Disposition: form-data; name="{name}"\\r\\n\\r\\n'
+            f"{value}\\r\\n"
+        )
+    chunks.append(f"--{boundary}--\\r\\n")
+    body = "".join(chunks).encode("utf-8")
+
+    url = (
+        "https://api.cloudflare.com/client/v4/accounts/"
+        + CLOUDFLARE_ACCOUNT_ID
+        + "/ai/run/"
+        + CLOUDFLARE_MODEL
+    )
+
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Authorization": "Bearer " + CLOUDFLARE_API_TOKEN,
+            "Content-Type": f"multipart/form-data; boundary={boundary}"
+        },
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        details = error.read().decode("utf-8", errors="replace")
+        print("Cloudflare HTTP error:", error.code, details[:1000])
+        raise RuntimeError(
+            f"Cloudflare API вернул HTTP {error.code}. Проверь токен и лимиты."
+        )
+    except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
+        print("Cloudflare connection error:", repr(error))
+        raise RuntimeError("Не удалось связаться с генератором. Попробуй ещё раз.")
+
+    image_data = result.get("result", {}).get("image")
+    if not image_data:
+        print("Cloudflare unexpected response:", str(result)[:1000])
+        raise RuntimeError("Cloudflare не вернул изображение.")
+
+    try:
+        return base64.b64decode(image_data)
+    except Exception as error:
+        print("Image decode error:", repr(error))
+        raise RuntimeError("Не удалось обработать готовое изображение.")
+
 
 # ========== МЕНЮ ==========
 
