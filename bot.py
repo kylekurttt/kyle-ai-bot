@@ -177,7 +177,7 @@ def call_cloudflare_image(prompt):
         details = error.read().decode("utf-8", errors="replace")
         print("Cloudflare HTTP error:", error.code, details[:1000])
         raise RuntimeError(
-            f"Cloudflare API вернул HTTP {error.code}. Проверь токен и лимиты."
+            f"Cloudflare API вернул HTTP {error.code}: {details[:500]}"
         )
     except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
         print("Cloudflare connection error:", repr(error))
@@ -436,14 +436,14 @@ async def photo(call: CallbackQuery):
 
     if remaining <= 0:
         await call.message.answer(
-            "🎁 Бесплатные генерации закончились.\\n\\n"
+            "🎁 Бесплатные генерации закончились.\n\n"
             "Платный тариф пока не подключён."
         )
     else:
         await call.message.answer(
-            f"📸 Доступно бесплатных генераций: {remaining}\\n\\n"
-            "Опиши изображение, которое хочешь создать.\\n"
-            "Например: реалистичный спортивный автомобиль ночью в городе.\\n\\n"
+            f"📸 Доступно бесплатных генераций: {remaining}\n\n"
+            "Опиши изображение, которое хочешь создать.\n"
+            "Например: реалистичный спортивный автомобиль ночью в городе.\n\n"
             "Для возврата в меню напиши /menu"
         )
 
