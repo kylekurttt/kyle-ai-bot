@@ -736,7 +736,7 @@ async def handle_text(message: Message):
             refund_photo(user_id, reservation['kind'])
             print("Image generation error:", repr(error))
             await status.edit_text(
-                "⚠️ Не удалось создать изображение. Бесплатная попытка возвращена.\n\n"
+                "⚠️ Не удалось создать изображение. Потраченная генерация возвращена на баланс.\n\n"
                 f"Причина: {str(error)[:250]}"
             )
 
