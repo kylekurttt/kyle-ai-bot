@@ -91,16 +91,21 @@ def init_db():
                 user_id INTEGER PRIMARY KEY,
                 free_photos INTEGER DEFAULT 3
             )
-        """
+        """)
         columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "photo_credits" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN photo_credits INTEGER NOT NULL DEFAULT 0")
-        conn.execute("""CREATE TABLE IF NOT EXISTS payments (
-            telegram_payment_charge_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
-            pack_id TEXT NOT NULL, stars INTEGER NOT NULL, credits INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
-        )""")
-)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS payments (
+                telegram_payment_charge_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                pack_id TEXT NOT NULL,
+                stars INTEGER NOT NULL,
+                credits INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
+
 
 def register_user(user_id):
     with sqlite3.connect(DB) as conn:
@@ -243,7 +248,7 @@ def menu():
         [InlineKeyboardButton(
             text="💎 Premium",
             callback_data="premium"
-        )]
+        )],
         [InlineKeyboardButton(
             text="👤 Мой профиль",
             callback_data="profile"
@@ -530,9 +535,9 @@ async def photo(call: CallbackQuery):
     register_user(user_id)
     USER_MODES[user_id] = "photo"
     await call.message.answer(
-        f"📸 Бесплатных генераций: {get_free_photos(user_id)}\\n"
-        f"💳 Купленных генераций: {get_photo_credits(user_id)}\\n"
-        "Опиши изображение, которое хочешь создать.\\n"
+        f"📸 Бесплатных генераций: {get_free_photos(user_id)}\n"
+        f"💳 Купленных генераций: {get_photo_credits(user_id)}\n"
+        "Опиши изображение, которое хочешь создать.\n"
         "Для покупки дополнительных генераций используй кнопку «💳 Купить генерации»."
     )
     await call.answer()
@@ -550,7 +555,7 @@ def packs_menu():
 
 @dp.callback_query(F.data == "buy")
 async def buy(call: CallbackQuery):
-    await call.message.answer("💳 Пакеты KYLE AI\\nSTART: 10 фото — 50 ⭐\\nPRO: 30 фото — 120 ⭐\\nULTRA: 100 фото — 350 ⭐", reply_markup=packs_menu())
+    await call.message.answer("💳 Пакеты KYLE AI\nSTART: 10 фото — 50 ⭐\nPRO: 30 фото — 120 ⭐\nULTRA: 100 фото — 350 ⭐", reply_markup=packs_menu())
     await call.answer()
 
 
@@ -594,7 +599,7 @@ async def successful_payment(message: Message):
         if not record_successful_payment(message.from_user.id, pack_id, payment):
             await message.answer("Этот платёж уже обработан.")
             return
-        await message.answer(f"🎉 Оплата прошла! Начислено генераций: {PHOTO_PACKS[pack_id]['credits']} 📸\\nБаланс: {get_photo_credits(message.from_user.id)}")
+        await message.answer(f"🎉 Оплата прошла! Начислено генераций: {PHOTO_PACKS[pack_id]['credits']} 📸\nБаланс: {get_photo_credits(message.from_user.id)}")
     except Exception as error:
         print("Payment delivery error:", repr(error))
         await message.answer("⚠️ Платёж получен, но начисление не завершилось. Обратись в поддержку с чеком Telegram.")
@@ -623,10 +628,10 @@ async def profile(call: CallbackQuery):
     user_id = call.from_user.id
     register_user(user_id)
     await call.message.answer(
-        "👤 ТВОЙ ПРОФИЛЬ\\n\\n"
-        f"ID: {user_id}\\n"
-        f"Бесплатных генераций: {get_free_photos(user_id)}\\n"
-        f"Купленных генераций: {get_photo_credits(user_id)}\\n"
+        "👤 ТВОЙ ПРОФИЛЬ\n\n"
+        f"ID: {user_id}\n"
+        f"Бесплатных генераций: {get_free_photos(user_id)}\n"
+        f"Купленных генераций: {get_photo_credits(user_id)}\n"
         "Статус: KYLE AI USER"
     )
     await call.answer()
@@ -723,7 +728,7 @@ async def handle_text(message: Message):
 
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
-                caption=f"✨ Готово!\\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}"
+                caption=f"✨ Готово!\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}"
             )
             await status.delete()
 
