@@ -5,6 +5,8 @@ import asyncio
 import sqlite3
 import urllib.request
 import urllib.error
+import socket
+import time
 from urllib.parse import urlencode
 
 from aiogram import Bot, Dispatcher, F
@@ -26,7 +28,11 @@ GEMINI_API_KEY = (
     or os.getenv("GOOGLE_API_KEY")
 )
 
-GEMINI_MODEL = "gemini-flash-latest"
+GEMINI_MODEL = os.getenv(
+    "GEMINI_MODEL",
+    "gemini-flash-latest"
+)
+
 DB = "kyle_ai.db"
 
 if not TOKEN:
@@ -38,17 +44,28 @@ if not GEMINI_API_KEY:
 bot = Bot(TOKEN)
 dp = Dispatcher()
 
-# Режимы пользователей и история чатов
 USER_MODES = {}
 CHAT_HISTORY = {}
+USER_LOCKS = {}
 
 SYSTEM_PROMPT = """
 Ты KYLE AI — персональный умный помощник.
-Общайся на русском языке, если пользователь не попросил другой.
+
+Общайся на русском языке, если пользователь
+не попросил другой язык.
+
 Отвечай дружелюбно, понятно и по существу.
-Помогай с программированием, творчеством,
-обучением, идеями и повседневными вопросами.
-Не утверждай, что выполнил действия, которые не выполнял.
+
+Помогай с:
+- программированием;
+- творчеством;
+- обучением;
+- бизнесом;
+- генерацией идей;
+- повседневными вопросами.
+
+Не утверждай, что выполнил действия,
+которые на самом деле не выполнял.
 """
 
 # ========== БАЗА ДАННЫХ ==========
@@ -83,22 +100,27 @@ def get_free_photos(user_id):
 def menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
-            text="🧠 ИИ-чат", callback_data="chat"
+            text="🧠 ИИ-чат",
+            callback_data="chat"
         )],
         [InlineKeyboardButton(
-            text="📸 Создать фото", callback_data="photo"
+            text="📸 Создать фото",
+            callback_data="photo"
         )],
         [InlineKeyboardButton(
-            text="💎 Premium", callback_data="premium"
+            text="💎 Premium",
+            callback_data="premium"
         )],
         [InlineKeyboardButton(
-            text="👤 Мой профиль", callback_data="profile"
+            text="👤 Мой профиль",
+            callback_data="profile"
         )]
     ])
 
 # ========== GEMINI API ==========
 
 def call_gemini(history):
+
     url = (
         "https://generativelanguage.googleapis.com/"
         "v1beta/models/"
@@ -114,78 +136,149 @@ def call_gemini(history):
         "contents": history,
         "generationConfig": {
             "temperature": 0.7,
-            "maxOutputTokens": 1500
+            "maxOutputTokens": 1200
         }
     }
 
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json"
+        },
         method="POST"
     )
 
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            result = json.loads(response.read().decode("utf-8"))
+    for attempt in range(2):
 
-        candidates = result.get("candidates", [])
+        try:
+            print(
+                f"Gemini request: attempt {attempt + 1}"
+            )
 
-        if not candidates:
-            raise RuntimeError("Gemini не вернул ответ")
+            with urllib.request.urlopen(
+                request,
+                timeout=120
+            ) as response:
 
-        parts = candidates[0]["content"]["parts"]
+                result = json.loads(
+                    response.read().decode("utf-8")
+                )
 
-        answer = "\n".join(
-            part["text"]
-            for part in parts
-            if "text" in part
-        )
+            candidates = result.get("candidates", [])
 
-        if not answer:
-            raise RuntimeError("Пустой ответ Gemini")
+            if not candidates:
+                raise RuntimeError(
+                    "Gemini не вернул ответ"
+                )
 
-        return answer
+            parts = candidates[0].get(
+                "content", {}
+            ).get("parts", [])
 
-    except urllib.error.HTTPError as error:
-        details = error.read().decode("utf-8", errors="replace")
-        print("Gemini HTTP error:", error.code, details)
-        raise RuntimeError(
-            f"Ошибка Gemini API: HTTP {error.code}"
-        )
+            answer = "\n".join(
+                part["text"]
+                for part in parts
+                if "text" in part
+            ).strip()
 
-    except urllib.error.URLError as error:
-        print("Gemini connection error:", error)
-        raise RuntimeError("Не удалось подключиться к Gemini")
+            if not answer:
+                raise RuntimeError(
+                    "Gemini вернул пустой ответ"
+                )
 
+            print("Gemini response received")
+
+            return answer
+
+        except urllib.error.HTTPError as error:
+
+            details = error.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+
+            print(
+                "Gemini HTTP error:",
+                error.code,
+                details
+            )
+
+            if error.code in (429, 500, 502, 503, 504):
+                if attempt == 0:
+                    time.sleep(3)
+                    continue
+
+            raise RuntimeError(
+                f"Ошибка Gemini API: HTTP {error.code}"
+            )
+
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            socket.timeout
+        ) as error:
+
+            print("Gemini connection error:", error)
+
+            if attempt == 0:
+                time.sleep(3)
+                continue
+
+            raise RuntimeError(
+                "Gemini не ответил вовремя. "
+                "Попробуй ещё раз."
+            )
+
+    raise RuntimeError("Не удалось получить ответ")
+
+# ========== ОБЩЕНИЕ С ИИ ==========
 
 async def ask_gemini(user_id, text):
-    history = CHAT_HISTORY.setdefault(user_id, [])
 
-    history.append({
-        "role": "user",
-        "parts": [{"text": text}]
-    })
-
-    # Ограничиваем историю последними 12 сообщениями
-    history[:] = history[-12:]
-
-    answer = await asyncio.to_thread(
-        call_gemini,
-        history.copy()
+    lock = USER_LOCKS.setdefault(
+        user_id,
+        asyncio.Lock()
     )
 
-    history.append({
-        "role": "model",
-        "parts": [{"text": answer}]
-    })
+    async with lock:
 
-    return answer
+        history = CHAT_HISTORY.setdefault(
+            user_id,
+            []
+        )
 
-# ========== /START ==========
+        history.append({
+            "role": "user",
+            "parts": [{"text": text}]
+        })
+
+        history[:] = history[-12:]
+
+        try:
+
+            answer = await asyncio.to_thread(
+                call_gemini,
+                history.copy()
+            )
+
+            history.append({
+                "role": "model",
+                "parts": [{"text": answer}]
+            })
+
+            return answer
+
+        except Exception:
+            if history and history[-1].get("role") == "user":
+                history.pop()
+            raise
+
+# ========== START ==========
 
 @dp.message(CommandStart())
 async def start(message: Message):
+
     user_id = message.from_user.id
 
     register_user(user_id)
@@ -195,7 +288,8 @@ async def start(message: Message):
         "👑 Добро пожаловать в KYLE AI!\n\n"
         "Твой персональный ИИ-помощник.\n\n"
         "🧠 Общайся с настоящим ИИ.\n"
-        "📸 Создание фотографий — отдельная функция.\n\n"
+        "📸 Создание фотографий.\n"
+        "💎 Premium-возможности.\n\n"
         "Выбери нужную функцию:",
         reply_markup=menu()
     )
@@ -204,6 +298,7 @@ async def start(message: Message):
 
 @dp.message(Command("menu"))
 async def show_menu(message: Message):
+
     USER_MODES.pop(message.from_user.id, None)
 
     await message.answer(
@@ -215,15 +310,14 @@ async def show_menu(message: Message):
 
 @dp.callback_query(F.data == "chat")
 async def chat(call: CallbackQuery):
-    user_id = call.from_user.id
 
-    USER_MODES[user_id] = "chat"
+    USER_MODES[call.from_user.id] = "chat"
 
     await call.message.answer(
         "🧠 KYLE AI готов к общению!\n\n"
         "Напиши мне любой вопрос.\n"
         "Я постараюсь помочь тебе.\n\n"
-        "Чтобы вернуться в меню, напиши /menu"
+        "Для возврата в меню напиши /menu"
     )
 
     await call.answer()
@@ -232,6 +326,7 @@ async def chat(call: CallbackQuery):
 
 @dp.callback_query(F.data == "photo")
 async def photo(call: CallbackQuery):
+
     user_id = call.from_user.id
 
     register_user(user_id)
@@ -240,13 +335,16 @@ async def photo(call: CallbackQuery):
     remaining = get_free_photos(user_id)
 
     if remaining <= 0:
+
         await call.message.answer(
             "🎁 Бесплатные попытки закончились.\n\n"
             "Платная генерация будет подключена отдельно."
         )
+
     else:
+
         await call.message.answer(
-            f"📸 У тебя доступно попыток: {remaining}\n\n"
+            f"📸 Доступно попыток: {remaining}\n\n"
             "Опиши фотографию, которую хочешь создать.\n\n"
             "⚠️ Генератор изображений пока не подключён."
         )
@@ -257,6 +355,7 @@ async def photo(call: CallbackQuery):
 
 @dp.callback_query(F.data == "premium")
 async def premium(call: CallbackQuery):
+
     await call.message.answer(
         "💎 KYLE AI PREMIUM\n\n"
         "В Premium планируются:\n\n"
@@ -272,9 +371,11 @@ async def premium(call: CallbackQuery):
 
 @dp.callback_query(F.data == "profile")
 async def profile(call: CallbackQuery):
+
     user_id = call.from_user.id
 
     register_user(user_id)
+
     remaining = get_free_photos(user_id)
 
     await call.message.answer(
@@ -290,6 +391,7 @@ async def profile(call: CallbackQuery):
 
 @dp.message(F.text)
 async def handle_text(message: Message):
+
     user_id = message.from_user.id
     user_text = message.text.strip()
 
@@ -299,34 +401,46 @@ async def handle_text(message: Message):
     mode = USER_MODES.get(user_id)
 
     if mode == "chat":
-        status = await message.answer("🧠 KYLE AI думает...")
+
+        status = await message.answer(
+            "🧠 KYLE AI думает..."
+        )
 
         try:
-            answer = await ask_gemini(user_id, user_text)
+
+            answer = await ask_gemini(
+                user_id,
+                user_text
+            )
 
             await status.delete()
 
-            # Telegram ограничивает длину одного сообщения
             for i in range(0, len(answer), 4000):
-                await message.answer(answer[i:i + 4000])
+
+                await message.answer(
+                    answer[i:i + 4000]
+                )
 
         except Exception as error:
-            print("Chat error:", error)
+
+            print("Chat error:", repr(error))
 
             await status.edit_text(
                 "⚠️ Не удалось получить ответ от ИИ.\n\n"
-                "Проверь Gemini API Key и настройки Railway.\n"
-                "Попробуй ещё раз немного позже."
+                f"Причина: {str(error)[:250]}\n\n"
+                "Попробуй отправить сообщение ещё раз."
             )
 
         return
 
     if mode == "photo":
+
         await message.answer(
             "✨ Описание получено!\n\n"
             "Настоящий генератор изображений "
             "пока не подключён."
         )
+
         return
 
     await message.answer(
@@ -337,9 +451,13 @@ async def handle_text(message: Message):
 # ========== ЗАПУСК ==========
 
 async def main():
+
     init_db()
 
+    print("================================")
     print("KYLE AI запускается...")
+    print("Gemini model:", GEMINI_MODEL)
+    print("================================")
 
     await dp.start_polling(bot)
 
