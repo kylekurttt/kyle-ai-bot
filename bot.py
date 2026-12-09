@@ -535,11 +535,36 @@ async def handle_text(message: Message):
 
     if mode == "photo":
 
-        await message.answer(
-            "✨ Описание получено!\n\n"
-            "Настоящий генератор изображений "
-            "пока не подключён."
+        remaining = reserve_free_photo(user_id)
+        if remaining is None:
+            await message.answer(
+                "🎁 Бесплатные генерации закончились.\\n"
+                "Платный тариф пока не подключён."
+            )
+            return
+
+        status = await message.answer(
+            "🎨 KYLE AI создаёт изображение... Это может занять немного времени."
         )
+
+        try:
+            image_bytes = await asyncio.to_thread(
+                call_cloudflare_image,
+                user_text
+            )
+            await message.answer_photo(
+                BufferedInputFile(image_bytes, filename="kyle-ai.png"),
+                caption=f"✨ Готово!\\nОсталось бесплатных генераций: {remaining}"
+            )
+            await status.delete()
+
+        except Exception as error:
+            refund_free_photo(user_id)
+            print("Image generation error:", repr(error))
+            await status.edit_text(
+                "⚠️ Не удалось создать изображение. Бесплатная попытка возвращена.\\n\\n"
+                f"Причина: {str(error)[:250]}"
+            )
 
         return
 
