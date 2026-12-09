@@ -18,7 +18,8 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    BufferedInputFile
+    BufferedInputFile,
+    LabeledPrice
 )
 
 # ========== НАСТРОЙКИ ==========
@@ -41,6 +42,12 @@ CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID")
 CLOUDFLARE_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 
 DB = "kyle_ai.db"
+
+PHOTO_PACKS = {
+ "start":{"title":"START — 10 генераций","stars":50,"credits":10},
+ "pro":{"title":"PRO — 30 генераций","stars":120,"credits":30},
+ "ultra":{"title":"ULTRA — 100 генераций","stars":350,"credits":100},
+}
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN не задан")
@@ -84,7 +91,16 @@ def init_db():
                 user_id INTEGER PRIMARY KEY,
                 free_photos INTEGER DEFAULT 3
             )
-        """)
+        """
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "photo_credits" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN photo_credits INTEGER NOT NULL DEFAULT 0")
+        conn.execute("""CREATE TABLE IF NOT EXISTS payments (
+            telegram_payment_charge_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+            pack_id TEXT NOT NULL, stars INTEGER NOT NULL, credits INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        )""")
+)
 
 def register_user(user_id):
     with sqlite3.connect(DB) as conn:
@@ -103,29 +119,45 @@ def get_free_photos(user_id):
     return row[0] if row else 3
 
 
-def reserve_free_photo(user_id):
+def reserve_photo(user_id):
     with sqlite3.connect(DB) as conn:
-        cursor = conn.execute(
-            """UPDATE users
-               SET free_photos = free_photos - 1
-               WHERE user_id = ? AND free_photos > 0""",
-            (user_id,)
-        )
-        if cursor.rowcount == 0:
-            return None
-        row = conn.execute(
-            "SELECT free_photos FROM users WHERE user_id = ?",
-            (user_id,)
-        ).fetchone()
-        return row[0]
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT free_photos, photo_credits FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not row: return None
+        free_count, paid_count = row
+        if free_count > 0:
+            conn.execute("UPDATE users SET free_photos = free_photos - 1 WHERE user_id = ?", (user_id,))
+            return {"kind":"free","free":free_count-1,"paid":paid_count}
+        if paid_count > 0:
+            conn.execute("UPDATE users SET photo_credits = photo_credits - 1 WHERE user_id = ?", (user_id,))
+            return {"kind":"paid","free":0,"paid":paid_count-1}
+        return None
 
 
-def refund_free_photo(user_id):
+def refund_photo(user_id, kind):
     with sqlite3.connect(DB) as conn:
-        conn.execute(
-            "UPDATE users SET free_photos = free_photos + 1 WHERE user_id = ?",
-            (user_id,)
-        )
+        field = "free_photos" if kind == "free" else "photo_credits"
+        conn.execute(f"UPDATE users SET {field} = {field} + 1 WHERE user_id = ?", (user_id,))
+
+
+def get_photo_credits(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT photo_credits FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row else 0
+
+
+def record_successful_payment(user_id, pack_id, payment):
+    pack = PHOTO_PACKS.get(pack_id)
+    if not pack or payment.currency != "XTR" or payment.total_amount != pack["stars"]:
+        raise ValueError("Invalid payment amount or currency")
+    with sqlite3.connect(DB) as conn:
+        cur = conn.execute("""INSERT OR IGNORE INTO payments
+            (telegram_payment_charge_id,user_id,pack_id,stars,credits,created_at)
+            VALUES (?,?,?,?,?,?)""",
+            (payment.telegram_payment_charge_id,user_id,pack_id,payment.total_amount,pack["credits"],int(time.time())))
+        if cur.rowcount == 0: return False
+        conn.execute("UPDATE users SET photo_credits = photo_credits + ? WHERE user_id = ?", (pack["credits"],user_id))
+        return True
 
 
 # ========== CLOUDFLARE IMAGE API ==========
@@ -207,10 +239,11 @@ def menu():
             text="📸 Создать фото",
             callback_data="photo"
         )],
+        [InlineKeyboardButton(text="💳 Купить генерации", callback_data="buy")],
         [InlineKeyboardButton(
             text="💎 Premium",
             callback_data="premium"
-        )],
+        )]
         [InlineKeyboardButton(
             text="👤 Мой профиль",
             callback_data="profile"
@@ -493,28 +526,79 @@ async def chat(call: CallbackQuery):
 
 @dp.callback_query(F.data == "photo")
 async def photo(call: CallbackQuery):
-
     user_id = call.from_user.id
-
     register_user(user_id)
     USER_MODES[user_id] = "photo"
-
-    remaining = get_free_photos(user_id)
-
-    if remaining <= 0:
-        await call.message.answer(
-            "🎁 Бесплатные генерации закончились.\n\n"
-            "Платный тариф пока не подключён."
-        )
-    else:
-        await call.message.answer(
-            f"📸 Доступно бесплатных генераций: {remaining}\n\n"
-            "Опиши изображение, которое хочешь создать.\n"
-            "Например: реалистичный спортивный автомобиль ночью в городе.\n\n"
-            "Для возврата в меню напиши /menu"
-        )
-
+    await call.message.answer(
+        f"📸 Бесплатных генераций: {get_free_photos(user_id)}\\n"
+        f"💳 Купленных генераций: {get_photo_credits(user_id)}\\n"
+        "Опиши изображение, которое хочешь создать.\\n"
+        "Для покупки дополнительных генераций используй кнопку «💳 Купить генерации»."
+    )
     await call.answer()
+
+# ========== ПОКУПКА ГЕНЕРАЦИЙ ==========
+
+def packs_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="START — 10 фото · 50 ⭐", callback_data="pack:start")],
+        [InlineKeyboardButton(text="PRO — 30 фото · 120 ⭐", callback_data="pack:pro")],
+        [InlineKeyboardButton(text="ULTRA — 100 фото · 350 ⭐", callback_data="pack:ultra")],
+        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="back_menu")]
+    ])
+
+
+@dp.callback_query(F.data == "buy")
+async def buy(call: CallbackQuery):
+    await call.message.answer("💳 Пакеты KYLE AI\\nSTART: 10 фото — 50 ⭐\\nPRO: 30 фото — 120 ⭐\\nULTRA: 100 фото — 350 ⭐", reply_markup=packs_menu())
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("pack:"))
+async def send_pack_invoice(call: CallbackQuery):
+    pack_id = call.data.split(":", 1)[1]
+    pack = PHOTO_PACKS.get(pack_id)
+    if not pack:
+        await call.answer("Пакет не найден", show_alert=True)
+        return
+    payload = f"kyleai:{call.from_user.id}:{pack_id}:{uuid.uuid4().hex}"
+    await bot.send_invoice(
+        chat_id=call.from_user.id, title=pack["title"],
+        description=f"{pack['credits']} генераций изображений KYLE AI",
+        payload=payload, provider_token="", currency="XTR",
+        prices=[LabeledPrice(label=pack["title"], amount=pack["stars"])],
+        start_parameter=f"kyleai_{pack_id}"
+    )
+    await call.answer("Счёт отправлен")
+
+
+@dp.pre_checkout_query()
+async def process_pre_checkout(query):
+    try:
+        parts = query.invoice_payload.split(":")
+        pack = PHOTO_PACKS.get(parts[2]) if len(parts) == 4 and parts[0] == "kyleai" else None
+        valid = pack and int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == pack["stars"]
+        await query.answer(ok=bool(valid), error_message=None if valid else "Заказ не прошёл проверку. Создай новый счёт.")
+    except Exception:
+        await query.answer(ok=False, error_message="Не удалось проверить заказ. Создай новый счёт.")
+
+
+@dp.message(F.successful_payment)
+async def successful_payment(message: Message):
+    payment = message.successful_payment
+    try:
+        parts = payment.invoice_payload.split(":")
+        if len(parts) != 4 or parts[0] != "kyleai" or int(parts[1]) != message.from_user.id:
+            raise ValueError("Invalid payload")
+        pack_id = parts[2]
+        if not record_successful_payment(message.from_user.id, pack_id, payment):
+            await message.answer("Этот платёж уже обработан.")
+            return
+        await message.answer(f"🎉 Оплата прошла! Начислено генераций: {PHOTO_PACKS[pack_id]['credits']} 📸\\nБаланс: {get_photo_credits(message.from_user.id)}")
+    except Exception as error:
+        print("Payment delivery error:", repr(error))
+        await message.answer("⚠️ Платёж получен, но начисление не завершилось. Обратись в поддержку с чеком Telegram.")
+
 
 # ========== PREMIUM ==========
 
@@ -536,20 +620,15 @@ async def premium(call: CallbackQuery):
 
 @dp.callback_query(F.data == "profile")
 async def profile(call: CallbackQuery):
-
     user_id = call.from_user.id
-
     register_user(user_id)
-
-    remaining = get_free_photos(user_id)
-
     await call.message.answer(
-        "👤 ТВОЙ ПРОФИЛЬ\n\n"
-        f"ID: {user_id}\n"
-        f"Бесплатных генераций: {remaining}\n"
+        "👤 ТВОЙ ПРОФИЛЬ\\n\\n"
+        f"ID: {user_id}\\n"
+        f"Бесплатных генераций: {get_free_photos(user_id)}\\n"
+        f"Купленных генераций: {get_photo_credits(user_id)}\\n"
         "Статус: KYLE AI USER"
     )
-
     await call.answer()
 
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
@@ -600,12 +679,9 @@ async def handle_text(message: Message):
 
     if mode == "photo":
 
-        remaining = reserve_free_photo(user_id)
-        if remaining is None:
-            await message.answer(
-                "🎁 Бесплатные генерации закончились.\n"
-                "Платный тариф пока не подключён."
-            )
+        reservation = reserve_photo(user_id)
+        if reservation is None:
+            await message.answer("🎁 Генерации закончились. Купи пакет через кнопку «💳 Купить генерации» в меню.")
             return
 
         status = await message.answer(
@@ -647,12 +723,12 @@ async def handle_text(message: Message):
 
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
-                caption=f"✨ Готово!\nОсталось бесплатных генераций: {remaining}"
+                caption=f"✨ Готово!\\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}"
             )
             await status.delete()
 
         except Exception as error:
-            refund_free_photo(user_id)
+            refund_photo(user_id, reservation['kind'])
             print("Image generation error:", repr(error))
             await status.edit_text(
                 "⚠️ Не удалось создать изображение. Бесплатная попытка возвращена.\n\n"
