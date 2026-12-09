@@ -501,6 +501,32 @@ async def start(message: Message):
 
 # ========== ГЛАВНОЕ МЕНЮ ==========
 
+@dp.message(Command("testcredits"))
+async def testcredits(message: Message):
+    if not ADMIN_ID or message.from_user.id != ADMIN_ID:
+        await message.answer("Эта команда доступна только администратору.")
+        return
+    parts = (message.text or "").split()
+    try:
+        amount = int(parts[1]) if len(parts) > 1 else 3
+    except ValueError:
+        await message.answer("Использование: /testcredits 3")
+        return
+    if amount < 1 or amount > 1000:
+        await message.answer("Укажи число от 1 до 1000.")
+        return
+    register_user(message.from_user.id)
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "UPDATE users SET photo_credits = photo_credits + ? WHERE user_id = ?",
+            (amount, message.from_user.id)
+        )
+    await message.answer(
+        f"🧪 Тестовые генерации начислены: {amount}\\n"
+        f"Баланс купленных генераций: {get_photo_credits(message.from_user.id)}"
+    )
+
+
 @dp.message(Command("menu"))
 async def show_menu(message: Message):
 
