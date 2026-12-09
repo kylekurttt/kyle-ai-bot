@@ -435,18 +435,16 @@ async def photo(call: CallbackQuery):
     remaining = get_free_photos(user_id)
 
     if remaining <= 0:
-
         await call.message.answer(
-            "🎁 Бесплатные попытки закончились.\n\n"
-            "Платная генерация будет подключена отдельно."
+            "🎁 Бесплатные генерации закончились.\\n\\n"
+            "Платный тариф пока не подключён."
         )
-
     else:
-
         await call.message.answer(
-            f"📸 Доступно попыток: {remaining}\n\n"
-            "Опиши фотографию, которую хочешь создать.\n\n"
-            "⚠️ Генератор изображений пока не подключён."
+            f"📸 Доступно бесплатных генераций: {remaining}\\n\\n"
+            "Опиши изображение, которое хочешь создать.\\n"
+            "Например: реалистичный спортивный автомобиль ночью в городе.\\n\\n"
+            "Для возврата в меню напиши /menu"
         )
 
     await call.answer()
@@ -538,7 +536,7 @@ async def handle_text(message: Message):
         remaining = reserve_free_photo(user_id)
         if remaining is None:
             await message.answer(
-                "🎁 Бесплатные генерации закончились.\\n"
+                "🎁 Бесплатные генерации закончились.\n"
                 "Платный тариф пока не подключён."
             )
             return
@@ -554,7 +552,7 @@ async def handle_text(message: Message):
             )
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
-                caption=f"✨ Готово!\\nОсталось бесплатных генераций: {remaining}"
+                caption=f"✨ Готово!\nОсталось бесплатных генераций: {remaining}"
             )
             await status.delete()
 
@@ -562,7 +560,7 @@ async def handle_text(message: Message):
             refund_free_photo(user_id)
             print("Image generation error:", repr(error))
             await status.edit_text(
-                "⚠️ Не удалось создать изображение. Бесплатная попытка возвращена.\\n\\n"
+                "⚠️ Не удалось создать изображение. Бесплатная попытка возвращена.\n\n"
                 f"Причина: {str(error)[:250]}"
             )
 
