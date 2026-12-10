@@ -142,6 +142,40 @@ def init_db():
                 created_at INTEGER NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_modes (
+                user_id INTEGER PRIMARY KEY,
+                mode TEXT NOT NULL CHECK(mode IN ('chat', 'photo')),
+                updated_at INTEGER NOT NULL
+            )
+        """)
+
+
+def set_user_mode(user_id, mode):
+    if mode not in ("chat", "photo"):
+        raise ValueError("Invalid user mode")
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT INTO user_modes (user_id, mode, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode, updated_at=excluded.updated_at",
+            (user_id, mode, int(time.time()))
+        )
+    USER_MODES[user_id] = mode
+
+
+def get_user_mode(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT mode FROM user_modes WHERE user_id = ?", (user_id,)).fetchone()
+    if row:
+        USER_MODES[user_id] = row[0]
+        return row[0]
+    return USER_MODES.get(user_id)
+
+
+def clear_user_mode(user_id):
+    USER_MODES.pop(user_id, None)
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM user_modes WHERE user_id = ?", (user_id,))
 
 
 def register_user(user_id):
@@ -729,7 +763,7 @@ async def start(message: Message):
     if is_user_blocked(user_id):
         await message.answer("⛔ Твой доступ к KYLE AI ограничен. Обратись к администратору.")
         return
-    USER_MODES.pop(user_id, None)
+    clear_user_mode(user_id)
 
     await message.answer(
         "👑 Добро пожаловать в KYLE AI!\n\n"
@@ -772,7 +806,7 @@ async def testcredits(message: Message):
 @dp.message(Command("menu"))
 async def show_menu(message: Message):
 
-    USER_MODES.pop(message.from_user.id, None)
+    clear_user_mode(message.from_user.id)
 
     await message.answer(
         "👑 Главное меню KYLE AI:",
@@ -784,7 +818,7 @@ async def show_menu(message: Message):
 @dp.callback_query(F.data == "chat")
 async def chat(call: CallbackQuery):
 
-    USER_MODES[call.from_user.id] = "chat"
+    set_user_mode(call.from_user.id, "chat")
 
     await call.message.answer(
         "🧠 KYLE AI готов к общению!\n\n"
@@ -801,7 +835,7 @@ async def chat(call: CallbackQuery):
 async def photo(call: CallbackQuery):
     user_id = call.from_user.id
     register_user(user_id)
-    USER_MODES[user_id] = "photo"
+    set_user_mode(user_id, "photo")
     await call.message.answer(
         f"📸 Бесплатных генераций: {get_free_photos(user_id)}\n"
         f"💳 Купленных генераций: {get_photo_credits(user_id)}\n"
@@ -963,7 +997,7 @@ async def handle_text(message: Message):
     if not user_text:
         return
 
-    mode = USER_MODES.get(user_id)
+    mode = get_user_mode(user_id)
 
     if mode == "chat":
 
