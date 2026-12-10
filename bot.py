@@ -1935,7 +1935,7 @@ async def handle_text(message: Message):
 
                 safe_prompt = await asyncio.to_thread(
                     rewrite_image_prompt_safely,
-                    user_text
+                    generation_prompt
                 )
 
                 if not safe_prompt:
