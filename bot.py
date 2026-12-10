@@ -82,6 +82,22 @@ SYSTEM_PROMPT = """
 которые на самом деле не выполнял.
 """
 
+PREMIUM_SYSTEM_PROMPT = SYSTEM_PROMPT + """
+
+Для пользователя KYLE AI PREMIUM работай в режиме расширенного интеллектуального помощника.
+
+- Разбирай сложные вопросы глубже, чем в обычном режиме.
+- Если задача практическая, предлагай понятный план действий по шагам.
+- Объясняй важные решения и предположения, не перегружая простой ответ.
+- Когда это полезно, добавляй конкретные примеры, варианты и готовые шаблоны.
+- В программировании объясняй причину ошибки и предлагай проверяемое решение.
+- В бизнес-вопросах учитывай бюджет, риски, возможные затраты и следующие шаги.
+- В обучении подстраивай объяснение под уровень пользователя.
+- Если данных недостаточно, честно обозначай неопределённость и задавай один важный уточняющий вопрос.
+- Не выдумывай факты, результаты проверок, доступы или выполненные действия.
+- Отвечай естественно, дружелюбно и структурированно. Не делай ответ длинным без необходимости.
+"""
+
 # ========== БАЗА ДАННЫХ ==========
 
 def init_db():
@@ -297,7 +313,7 @@ def menu():
 
 # ========== GEMINI API ==========
 
-def call_gemini(history, max_output_tokens=1200):
+def call_gemini(history, max_output_tokens=1200, premium=False):
 
     url = (
         "https://generativelanguage.googleapis.com/"
@@ -309,7 +325,7 @@ def call_gemini(history, max_output_tokens=1200):
 
     payload = {
         "system_instruction": {
-            "parts": [{"text": SYSTEM_PROMPT}]
+            "parts": [{"text": PREMIUM_SYSTEM_PROMPT if premium else SYSTEM_PROMPT}]
         },
         "contents": history,
         "generationConfig": {
@@ -506,7 +522,8 @@ async def ask_gemini(user_id, text, premium=False):
             answer = await asyncio.to_thread(
                 call_gemini,
                 history.copy(),
-                2400 if premium else 1200
+                2400 if premium else 1200,
+                premium
             )
 
             history.append({
