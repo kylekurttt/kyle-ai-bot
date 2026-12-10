@@ -21,6 +21,8 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
     BufferedInputFile,
     LabeledPrice
 )
@@ -369,24 +371,25 @@ def call_cloudflare_image(prompt, input_image=None):
 
 def menu():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(
-            text="🧠 ИИ-чат",
-            callback_data="chat"
-        )],
-        [InlineKeyboardButton(
-            text="📸 Создать фото",
-            callback_data="photo"
-        )],
+        [InlineKeyboardButton(text="🧠 ИИ-чат", callback_data="chat")],
+        [InlineKeyboardButton(text="📸 Создать фото", callback_data="photo")],
         [InlineKeyboardButton(text="💳 Купить генерации", callback_data="buy")],
-        [InlineKeyboardButton(
-            text="💎 Premium",
-            callback_data="premium"
-        )],
-        [InlineKeyboardButton(
-            text="👤 Мой профиль",
-            callback_data="profile"
-        )]
+        [InlineKeyboardButton(text="💎 Premium", callback_data="premium")],
+        [InlineKeyboardButton(text="👤 Мой профиль", callback_data="profile")]
     ])
+
+
+def main_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="🧠 ИИ-чат"), KeyboardButton(text="📸 Создать фото")],
+            [KeyboardButton(text="💳 Купить генерации"), KeyboardButton(text="💎 Premium")],
+            [KeyboardButton(text="👤 Мой профиль"), KeyboardButton(text="🏠 Главное меню")]
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Выбери функцию KYLE AI..."
+    )
 
 # ========== GEMINI API ==========
 
@@ -802,7 +805,7 @@ async def start(message: Message):
         "📸 Создание фотографий.\n"
         "💎 Premium-возможности.\n\n"
         "Выбери нужную функцию:",
-        reply_markup=menu()
+        reply_markup=main_keyboard()
     )
 
 # ========== ГЛАВНОЕ МЕНЮ ==========
@@ -840,8 +843,17 @@ async def show_menu(message: Message):
 
     await message.answer(
         "👑 Главное меню KYLE AI:",
-        reply_markup=menu()
+        reply_markup=main_keyboard()
     )
+
+
+@dp.callback_query(F.data == "back_menu")
+async def back_to_main_menu(call: CallbackQuery):
+    clear_user_mode(call.from_user.id)
+    PENDING_EDIT_IMAGES.pop(call.from_user.id, None)
+    await call.message.answer("🏠 Главное меню KYLE AI. Все функции теперь под рукой:", reply_markup=main_keyboard())
+    await call.answer()
+
 
 # ========== ИИ-ЧАТ ==========
 
@@ -1028,6 +1040,96 @@ def clean_markdown_for_telegram(text):
 
 
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
+
+# Постоянные кнопки Telegram — обработчики
+@dp.message(F.text == "🧠 ИИ-чат")
+async def keyboard_chat(message: Message):
+    if is_user_blocked(message.from_user.id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен.")
+        return
+    PENDING_EDIT_IMAGES.pop(message.from_user.id, None)
+    set_user_mode(message.from_user.id, "chat")
+    await message.answer("🧠 KYLE AI готов к общению! Напиши свой вопрос.", reply_markup=main_keyboard())
+
+
+@dp.message(F.text == "📸 Создать фото")
+async def keyboard_photo(message: Message):
+    user_id = message.from_user.id
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен.")
+        return
+    register_user(user_id)
+    set_user_mode(user_id, "photo")
+    PENDING_EDIT_IMAGES.pop(user_id, None)
+    await message.answer(
+        f"📸 Бесплатных генераций: {get_free_photos(user_id)}\n"
+        f"💳 Купленных генераций: {get_photo_credits(user_id)}\n"
+        "Отправь фотографию для редактирования или напиши описание новой картинки.",
+        reply_markup=main_keyboard()
+    )
+
+
+@dp.message(F.text == "💳 Купить генерации")
+async def keyboard_buy(message: Message):
+    if is_user_blocked(message.from_user.id):
+        await message.answer("⛔ Доступ ограничен.")
+        return
+    await message.answer(
+        "💳 Пакеты KYLE AI\nSTART: 10 фото — 50 ⭐\nPRO: 30 фото — 120 ⭐\nULTRA: 100 фото — 350 ⭐",
+        reply_markup=packs_menu()
+    )
+
+
+@dp.message(F.text == "💎 Premium")
+async def keyboard_premium(message: Message):
+    user_id = message.from_user.id
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Доступ ограничен.")
+        return
+    expiry = get_premium_expiry(user_id)
+    if expiry:
+        await message.answer(
+            "💎 KYLE AI PREMIUM активен до " + time.strftime("%d.%m.%Y", time.localtime(expiry)) +
+            ".\nАвтопродление управляется в Telegram.",
+            reply_markup=main_keyboard()
+        )
+    else:
+        await message.answer(
+            "💎 KYLE AI PREMIUM\n\n"
+            "🧠 Расширенный режим ИИ: глубокий разбор и пошаговые решения\n"
+            "💬 Ответы ИИ до 2 раз длиннее\n"
+            "🧠 Контекст до 12 последних диалогов\n"
+            "💡 Практические рекомендации и примеры\n"
+            "📸 30 дополнительных генераций каждый месяц\n"
+            "⚡ Premium-статус\n\n"
+            "Стоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
+            ])
+        )
+
+
+@dp.message(F.text == "👤 Мой профиль")
+async def keyboard_profile(message: Message):
+    user_id = message.from_user.id
+    register_user(user_id)
+    await message.answer(
+        "👤 ТВОЙ ПРОФИЛЬ\n\n"
+        f"ID: {user_id}\n"
+        f"Бесплатных генераций: {get_free_photos(user_id)}\n"
+        f"Купленных генераций: {get_photo_credits(user_id)}\n"
+        + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}"
+           if is_premium(user_id) else "Статус: KYLE AI USER"),
+        reply_markup=main_keyboard()
+    )
+
+
+@dp.message(F.text == "🏠 Главное меню")
+async def keyboard_main_menu(message: Message):
+    clear_user_mode(message.from_user.id)
+    PENDING_EDIT_IMAGES.pop(message.from_user.id, None)
+    await message.answer("🏠 Главное меню KYLE AI. Выбери нужную функцию:", reply_markup=main_keyboard())
+
 
 @dp.message(F.photo)
 async def receive_photo_for_edit(message: Message):
