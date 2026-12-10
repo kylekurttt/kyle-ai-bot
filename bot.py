@@ -1522,10 +1522,31 @@ async def handle_text(message: Message):
         except Exception as error:
             refund_photo(user_id, reservation['kind'])
             print("Image generation error:", repr(error))
-            await status.edit_text(
-                "⚠️ Не удалось создать изображение. Потраченная генерация возвращена на баланс.\n\n"
-                f"Причина: {str(error)[:250]}"
+
+            error_text = str(error).lower()
+            safety_blocked = (
+                "3030" in error_text
+                or "flagged" in error_text
+                or "output has been flagged" in error_text
             )
+
+            if safety_blocked:
+                user_message = (
+                    "🛡️ Генератор отклонил результат на проверке безопасности.\n\n"
+                    "🔄 Генерация возвращена на баланс. Попробуй изменить описание: "
+                    "сделай его проще и нейтральнее. Если ты редактируешь фото, "
+                    "попробуй также загрузить другой исходник.\n\n"
+                    "Это автоматическая проверка Cloudflare — иногда она срабатывает "
+                    "даже на обычные запросы."
+                )
+            else:
+                user_message = (
+                    "⚠️ Не удалось создать изображение. Генерация возвращена на баланс.\n\n"
+                    f"Техническая ошибка: {str(error)[:180]}\n"
+                    "Попробуй ещё раз немного позже."
+                )
+
+            await status.edit_text(user_message)
 
         return
 
