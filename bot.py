@@ -74,6 +74,9 @@ USER_MODES = {}
 PENDING_EDIT_IMAGES = {}
 CHAT_HISTORY = {}
 USER_LOCKS = {}
+CHAT_IDLE_TASKS = {}
+CHAT_WAITING_CONFIRMATION = set()
+CHAT_IDLE_SECONDS = 300
 
 SYSTEM_PROMPT = """
 Ты KYLE AI — самостоятельный цифровой помощник с узнаваемым характером.
@@ -168,6 +171,13 @@ def init_db():
                 updated_at INTEGER NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+                user_id INTEGER PRIMARY KEY,
+                history_json TEXT NOT NULL DEFAULT '[]',
+                last_activity INTEGER NOT NULL DEFAULT 0
+            )
+        """)
 
 
 def set_user_mode(user_id, mode):
@@ -195,6 +205,30 @@ def clear_user_mode(user_id):
     USER_MODES.pop(user_id, None)
     with sqlite3.connect(DB) as conn:
         conn.execute("DELETE FROM user_modes WHERE user_id = ?", (user_id,))
+
+
+def load_chat_history(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute(
+            "SELECT history_json FROM chat_sessions WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    if not row:
+        return []
+    try:
+        history = json.loads(row[0])
+        return history if isinstance(history, list) else []
+    except (TypeError, json.JSONDecodeError):
+        return []
+
+
+def save_chat_history(user_id, history):
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT INTO chat_sessions (user_id, history_json, last_activity) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET history_json=excluded.history_json, "
+            "last_activity=excluded.last_activity",
+            (user_id, json.dumps(history, ensure_ascii=False), int(time.time()))
+        )
 
 
 def register_user(user_id):
@@ -654,10 +688,9 @@ async def ask_gemini(user_id, text, premium=False):
 
     async with lock:
 
-        history = CHAT_HISTORY.setdefault(
-            user_id,
-            []
-        )
+        if user_id not in CHAT_HISTORY:
+            CHAT_HISTORY[user_id] = load_chat_history(user_id)
+        history = CHAT_HISTORY[user_id]
 
         history.append({
             "role": "user",
@@ -680,6 +713,7 @@ async def ask_gemini(user_id, text, premium=False):
                 "role": "model",
                 "parts": [{"text": answer}]
             })
+            save_chat_history(user_id, history)
 
             return answer
 
@@ -865,6 +899,17 @@ async def start(message: Message):
     register_user(user_id)
     if is_user_blocked(user_id):
         await message.answer("⛔ Твой доступ к KYLE AI ограничен. Обратись к администратору.")
+
+        return
+    if get_user_mode(user_id) == "chat":
+        stop_chat_idle_check(user_id)
+        if user_id not in CHAT_HISTORY:
+            CHAT_HISTORY[user_id] = load_chat_history(user_id)
+        await message.answer(
+            "🧠 Мы продолжаем наш диалог! Я помню предыдущую переписку. Напиши, что обсудим дальше.",
+            reply_markup=main_keyboard()
+        )
+        schedule_chat_idle_check(user_id, message.chat.id)
         return
     clear_user_mode(user_id)
 
@@ -1185,6 +1230,46 @@ def clean_markdown_for_telegram(text):
 
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
 
+async def chat_idle_check(user_id, chat_id, activity_marker):
+    try:
+        await asyncio.sleep(CHAT_IDLE_SECONDS)
+        if CHAT_LAST_ACTIVITY.get(user_id) != activity_marker:
+            return
+        if get_user_mode(user_id) != "chat":
+            return
+        CHAT_WAITING_CONFIRMATION.add(user_id)
+        await bot.send_message(chat_id, "Ты ещё со мной? 😊")
+    except asyncio.CancelledError:
+        return
+    except Exception as error:
+        print("Chat idle reminder error:", repr(error))
+    finally:
+        current = CHAT_IDLE_TASKS.get(user_id)
+        if current is asyncio.current_task():
+            CHAT_IDLE_TASKS.pop(user_id, None)
+
+
+CHAT_LAST_ACTIVITY = {}
+
+
+def schedule_chat_idle_check(user_id, chat_id):
+    old_task = CHAT_IDLE_TASKS.pop(user_id, None)
+    if old_task and not old_task.done():
+        old_task.cancel()
+    marker = time.time()
+    CHAT_LAST_ACTIVITY[user_id] = marker
+    CHAT_IDLE_TASKS[user_id] = asyncio.create_task(
+        chat_idle_check(user_id, chat_id, marker)
+    )
+
+
+def stop_chat_idle_check(user_id):
+    task = CHAT_IDLE_TASKS.pop(user_id, None)
+    if task and not task.done():
+        task.cancel()
+    CHAT_WAITING_CONFIRMATION.discard(user_id)
+
+
 # Постоянные кнопки Telegram — обработчики
 @dp.message(F.text == "🧠 ИИ-чат")
 async def keyboard_chat(message: Message):
@@ -1334,6 +1419,8 @@ async def handle_text(message: Message):
         return
 
     mode = get_user_mode(user_id)
+    if mode == "chat":
+        stop_chat_idle_check(user_id)
 
     if mode == "chat":
 
@@ -1354,6 +1441,8 @@ async def handle_text(message: Message):
             answer = clean_markdown_for_telegram(answer)
             for i in range(0, len(answer), 4000):
                 await message.answer(answer[i:i + 4000])
+
+            schedule_chat_idle_check(user_id, message.chat.id)
 
         except Exception as error:
 
