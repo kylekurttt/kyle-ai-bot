@@ -95,6 +95,8 @@ def init_db():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "photo_credits" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN photo_credits INTEGER NOT NULL DEFAULT 0")
+        if "is_blocked" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS payments (
                 telegram_payment_charge_id TEXT PRIMARY KEY,
@@ -113,6 +115,12 @@ def register_user(user_id):
             "INSERT OR IGNORE INTO users (user_id) VALUES (?)",
             (user_id,)
         )
+
+def is_user_blocked(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT is_blocked FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return bool(row and row[0])
+
 
 def get_free_photos(user_id):
     with sqlite3.connect(DB) as conn:
@@ -486,6 +494,7 @@ def admin_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📊 Статистика", callback_data="admin:stats")],
         [InlineKeyboardButton(text="👥 Последние пользователи", callback_data="admin:users")],
+        [InlineKeyboardButton(text="🚫 Управление доступом", callback_data="admin:access")],
         [InlineKeyboardButton(text="🔄 Обновить панель", callback_data="admin:home")],
     ])
 
@@ -521,6 +530,7 @@ async def admin_actions(call: CallbackQuery):
             free_left = conn.execute("SELECT COALESCE(SUM(free_photos), 0) FROM users").fetchone()[0]
             paid_left = conn.execute("SELECT COALESCE(SUM(photo_credits), 0) FROM users").fetchone()[0]
             payments = conn.execute("SELECT COUNT(*), COALESCE(SUM(stars), 0) FROM payments").fetchone()
+            blocked_count = conn.execute("SELECT COUNT(*) FROM users WHERE is_blocked = 1").fetchone()[0]
         if action == "home":
             await call.message.edit_text(
                 "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\n\n"
@@ -535,9 +545,19 @@ async def admin_actions(call: CallbackQuery):
                 f"🎁 Бесплатных генераций на балансах: {free_left}\n"
                 f"📸 Купленных генераций на балансах: {paid_left}\n"
                 f"💳 Успешных платежей: {payments[0]}\n"
-                f"⭐ Получено Telegram Stars: {payments[1]}",
+                f"⭐ Получено Telegram Stars: {payments[1]}\\n"
+                f"🚫 Заблокировано пользователей: {blocked_count}",
                 reply_markup=admin_menu()
             )
+
+    elif action == "access":
+        await call.message.edit_text(
+            "🚫 УПРАВЛЕНИЕ ДОСТУПОМ\\n\\n"
+            "Заблокировать: /ban TELEGRAM_ID\\n"
+            "Разблокировать: /unban TELEGRAM_ID\\n\\n"
+            "Блокировка запрещает ИИ-чат, генерацию и покупку пакетов.",
+            reply_markup=admin_menu()
+        )
 
     elif action == "users":
         with sqlite3.connect(DB) as conn:
@@ -556,6 +576,52 @@ async def admin_actions(call: CallbackQuery):
         return
 
     await call.answer()
+
+
+@dp.message(Command("ban"))
+async def ban_user(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2:
+        await message.answer("Формат: /ban TELEGRAM_ID")
+        return
+    try:
+        target_id = int(parts[1])
+    except ValueError:
+        await message.answer("Telegram ID должен быть числом.")
+        return
+    if target_id <= 0 or target_id == ADMIN_ID:
+        await message.answer("Нельзя заблокировать этот ID.")
+        return
+    register_user(target_id)
+    with sqlite3.connect(DB) as conn:
+        conn.execute("UPDATE users SET is_blocked = 1 WHERE user_id = ?", (target_id,))
+    await message.answer(f"🚫 Пользователь {target_id} заблокирован.")
+
+
+@dp.message(Command("unban"))
+async def unban_user(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 2:
+        await message.answer("Формат: /unban TELEGRAM_ID")
+        return
+    try:
+        target_id = int(parts[1])
+    except ValueError:
+        await message.answer("Telegram ID должен быть числом.")
+        return
+    if target_id <= 0:
+        await message.answer("Укажи корректный Telegram ID.")
+        return
+    register_user(target_id)
+    with sqlite3.connect(DB) as conn:
+        conn.execute("UPDATE users SET is_blocked = 0 WHERE user_id = ?", (target_id,))
+    await message.answer(f"✅ Пользователь {target_id} разблокирован.")
 
 
 @dp.message(Command("grant"))
@@ -596,6 +662,9 @@ async def start(message: Message):
     user_id = message.from_user.id
 
     register_user(user_id)
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен. Обратись к администратору.")
+        return
     USER_MODES.pop(user_id, None)
 
     await message.answer(
@@ -696,6 +765,9 @@ async def buy(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("pack:"))
 async def send_pack_invoice(call: CallbackQuery):
+    if is_user_blocked(call.from_user.id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
     pack_id = call.data.split(":", 1)[1]
     pack = PHOTO_PACKS.get(pack_id)
     if not pack:
@@ -778,6 +850,10 @@ async def handle_text(message: Message):
 
     user_id = message.from_user.id
     user_text = message.text.strip()
+
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен. Обратись к администратору.")
+        return
 
     if not user_text:
         return
