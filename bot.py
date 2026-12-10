@@ -1082,7 +1082,7 @@ def transcribe_voice(audio_bytes):
             parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
             transcript = " ".join(part.get("text", "") for part in parts).strip()
             transcript = re.sub(
-                r"^\\s*\\x60{3}.*?\\n|\\n\\s*\\x60{3}\\s*$",
+                r"^\s*\x60{3}.*?\n|\n\s*\x60{3}\s*$",
                 "", transcript, flags=re.S
             )
             if transcript and "[РЕЧЬ НЕ РАСПОЗНАНА]" not in transcript.upper():
