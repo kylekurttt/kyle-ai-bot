@@ -2104,6 +2104,14 @@ async def handle_text(message: Message):
         return
 
     mode = get_user_mode(user_id)
+
+    # Если пользователь пишет обычное сообщение вне выбранного режима,
+    # открываем ИИ-чат по умолчанию вместо бесполезной подсказки меню.
+    # Явный режим photo сохраняется без изменений.
+    if mode is None:
+        set_user_mode(user_id, "chat")
+        mode = "chat"
+
     if mode == "chat":
         stop_chat_idle_check(user_id)
 
@@ -2298,10 +2306,21 @@ async def handle_text(message: Message):
 
         return
 
-    await message.answer(
-        "Выбери функцию в главном меню:",
-        reply_markup=main_keyboard()
-    )
+    # Защитный fallback: неизвестный режим не должен блокировать диалог.
+    set_user_mode(user_id, "chat")
+    status = await message.answer("🧠 KYLE AI думает...")
+    try:
+        answer = await ask_gemini(user_id, user_text, premium=is_premium(user_id))
+        await status.delete()
+        answer = clean_markdown_for_telegram(answer)
+        for i in range(0, len(answer), 4000):
+            await message.answer(answer[i:i + 4000], reply_markup=main_keyboard())
+        schedule_chat_idle_check(user_id, message.chat.id)
+    except Exception as error:
+        print("Chat fallback error:", repr(error))
+        await status.edit_text(
+            "⚠️ Не удалось получить ответ от ИИ. Попробуй отправить сообщение ещё раз."
+        )
 
 # ========== ЗАПУСК ==========
 
