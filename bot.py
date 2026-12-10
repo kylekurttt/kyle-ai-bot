@@ -883,18 +883,22 @@ async def subscribe_premium(call: CallbackQuery):
     if is_premium(call.from_user.id):
         await call.answer("У тебя уже активен Premium.", show_alert=True)
         return
-    await bot.send_invoice(
-        chat_id=call.from_user.id,
+    invoice_link = await bot.create_invoice_link(
         title="KYLE AI PREMIUM — 30 дней",
         description="Подписка Premium: расширенные возможности ИИ и 30 дополнительных генераций в месяц.",
         payload=f"kylepremium:{call.from_user.id}:{uuid.uuid4().hex}",
         provider_token="",
         currency="XTR",
         prices=[LabeledPrice(label="KYLE AI PREMIUM / 30 дней", amount=499)],
-        subscription_period=2592000,
-        start_parameter="kyleai_premium"
+        subscription_period=2592000
     )
-    await call.answer("Счёт на подписку отправлен")
+    await call.message.answer(
+        "💎 Счёт на KYLE AI PREMIUM готов. Нажми кнопку ниже, чтобы оформить подписку за 499 ⭐ в месяц.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Оплатить 499 ⭐ / месяц", url=invoice_link)]
+        ])
+    )
+    await call.answer("Счёт на подписку создан")
 
 
 # ========== ПРОФИЛЬ ==========
