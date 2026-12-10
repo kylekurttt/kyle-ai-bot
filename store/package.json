@@ -1,0 +1,9 @@
+{
+  "name": "kyle-ai-store-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KYLE AI Store — demo checkout without real payments",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
