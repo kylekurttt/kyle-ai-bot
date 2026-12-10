@@ -548,6 +548,7 @@ def main_keyboard():
             [KeyboardButton(text="👤 Мой профиль"), KeyboardButton(text="🏠 Главное меню")]
         ],
         resize_keyboard=True,
+        one_time_keyboard=False,
         is_persistent=True,
         input_field_placeholder="Напиши KYLE AI..."
     )
@@ -1622,12 +1623,13 @@ async def handle_text(message: Message):
                         docx_bytes,
                         filename="kyle_ai_document.docx"
                     ),
-                    caption="📄 Готово! Подготовил документ Word. Его можно открыть и редактировать."
+                    caption="📄 Готово! Подготовил документ Word. Его можно открыть и редактировать.",
+                    reply_markup=main_keyboard()
                 )
             else:
                 answer = clean_markdown_for_telegram(answer)
                 for i in range(0, len(answer), 4000):
-                    await message.answer(answer[i:i + 4000])
+                    await message.answer(answer[i:i + 4000], reply_markup=main_keyboard())
 
             schedule_chat_idle_check(user_id, message.chat.id)
 
@@ -1693,7 +1695,8 @@ async def handle_text(message: Message):
 
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
-                caption=f"✨ Готово!\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}"
+                caption=f"✨ Готово!\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}",
+                reply_markup=main_keyboard()
             )
             if reference_image:
                 PENDING_EDIT_IMAGES.pop(user_id, None)
@@ -1732,7 +1735,7 @@ async def handle_text(message: Message):
 
     await message.answer(
         "Выбери функцию в главном меню:",
-        reply_markup=menu()
+        reply_markup=main_keyboard()
     )
 
 # ========== ЗАПУСК ==========
