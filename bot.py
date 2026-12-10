@@ -406,7 +406,7 @@ def photo_creative_director(user_id, user_text, has_reference=False):
         "Задавай максимум ОДИН короткий вопрос за сообщение, только если ответ действительно нужен. "
         "Учитывай всю историю и не спрашивай повторно то, что уже известно. "
         "По умолчанию пользователь ожидает ФОТОРЕАЛИЗМ: если он не просит другой стиль, подготовь промпт как для настоящей фотографии, а не рисунка. "
-        "Учитывай естественную текстуру кожи, реальные пропорции тела и лица, физически правдоподобный свет, натуральные цвета, детали материалов и окружения, реалистичную оптику камеры. "
+        "Учитывай естественную текстуру кожи с порами и мелкими несовершенствами, анатомически точные лица, кисти и пальцы, реальные пропорции тела, физически правдоподобный свет и тени, естественный баланс белого, натуральные цвета, достоверные фактуры материалов и мелкие детали окружения. " "Подбирай объектив и глубину резкости только если это уместно для сцены; избегай чрезмерной резкости, HDR, перенасыщения и искусственной ретуши. "
         "Исключай мультяшность, иллюстративность, аниме, пластиковую кожу, искусственный 3D-вид и чрезмерную ретушь. "
         "Если пользователь явно просит аниме, мультфильм, иллюстрацию или другой художественный стиль, следуй именно его выбору. "
         "Если запрос уже достаточно понятен, сразу подготовь точный подробный промпт на английском "
@@ -623,12 +623,14 @@ def call_cloudflare_image(prompt, input_image=None):
     if not stylized_request:
         prompt = (
             "STRICT PHOTOREALISM — create a convincing real-world photograph, not artwork. "
-            "Natural human skin texture with subtle pores and realistic imperfections; "
-            "accurate facial anatomy and body proportions; physically plausible lighting and shadows; "
-            "natural color response, authentic materials and environmental details; realistic camera optics, "
-            "depth of field and photographic detail. No cartoon, no anime, no illustration, no painting, "
-            "no CGI, no 3D-render appearance, no plastic or waxy skin, no beauty-filter look. "
-            "The result must look like an actual photograph captured by a professional camera. "
+            "Natural skin texture with visible but subtle pores and realistic imperfections; "
+            "accurate facial anatomy, realistic hands and fingers, natural body proportions; "
+            "physically plausible light, shadows and reflections; true-to-life white balance and colors; "
+            "authentic material textures, fine environmental details and coherent perspective; "
+            "natural camera optics and depth of field only when appropriate. Avoid oversharpening, "
+            "oversaturation, fake HDR, excessive retouching and artificial beauty filters. "
+            "No cartoon, no anime, no illustration, no painting, no CGI, no 3D-render appearance, "
+            "no plastic or waxy skin. The result must look like a genuine unfiltered photograph. "
             "USER REQUEST: " + prompt
         )
 
