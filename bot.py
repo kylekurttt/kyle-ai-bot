@@ -3,6 +3,8 @@ import os
 import json
 import re
 import asyncio
+import io
+from PIL import Image, ImageOps
 import sqlite3
 import urllib.request
 import urllib.error
@@ -60,6 +62,7 @@ bot = Bot(TOKEN)
 dp = Dispatcher()
 
 USER_MODES = {}
+PENDING_EDIT_IMAGES = {}
 CHAT_HISTORY = {}
 USER_LOCKS = {}
 
@@ -271,28 +274,58 @@ def record_successful_payment(user_id, pack_id, payment):
 
 # ========== CLOUDFLARE IMAGE API ==========
 
-def call_cloudflare_image(prompt):
+def prepare_reference_image(image_bytes):
+    """Подготавливает исходное фото для FLUX.2: JPEG не больше 512x512."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            image.save(output, format="JPEG", quality=90, optimize=True)
+            return output.getvalue()
+    except Exception as error:
+        print("Reference image preparation error:", repr(error))
+        raise RuntimeError("Не удалось обработать исходную фотографию. Попробуй отправить другое фото.")
+
+
+def call_cloudflare_image(prompt, input_image=None):
     if not CLOUDFLARE_API_TOKEN or not CLOUDFLARE_ACCOUNT_ID:
         raise RuntimeError(
             "Не заданы CLOUDFLARE_API_TOKEN или CLOUDFLARE_ACCOUNT_ID в Railway."
         )
 
-    boundary = "----KYLEAI" + uuid.uuid4().hex
-    fields = {
-        "prompt": prompt,
-        "width": "1024",
-        "height": "1024"
-    }
+    if input_image:
+        prompt = (
+            "EDIT THE PROVIDED REFERENCE PHOTO. This is an image edit, not a new image. "
+            "Keep the exact same person from the reference: preserve their identity, "
+            "face, age appearance, hairstyle and recognizable features. Do not replace "
+            "the person, do not change their gender, and do not add another person. "
+            "Change only what the user's instruction explicitly requests. "
+            "Keep all other details as close to the original photo as possible. "
+            "User edit instruction: " + prompt
+        )
 
+    boundary = "----KYLEAI" + uuid.uuid4().hex
+    fields = {"prompt": prompt, "width": "1024", "height": "1024"}
     chunks = []
+
     for name, value in fields.items():
         chunks.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
-            f"{value}\r\n"
+            (f"--{boundary}\r\n"
+             f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+             f"{value}\r\n").encode("utf-8")
         )
-    chunks.append(f"--{boundary}--\r\n")
-    body = "".join(chunks).encode("utf-8")
+
+    if input_image:
+        chunks.append(
+            (f"--{boundary}\r\n"
+             'Content-Disposition: form-data; name="input_image_0"; filename="reference.jpg"\r\n'
+             "Content-Type: image/jpeg\r\n\r\n").encode("utf-8")
+            + input_image + b"\r\n"
+        )
+
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(chunks)
 
     url = (
         "https://api.cloudflare.com/client/v4/accounts/"
@@ -300,10 +333,8 @@ def call_cloudflare_image(prompt):
         + "/ai/run/"
         + CLOUDFLARE_MODEL
     )
-
     request = urllib.request.Request(
-        url,
-        data=body,
+        url, data=body,
         headers={
             "Authorization": "Bearer " + CLOUDFLARE_API_TOKEN,
             "Content-Type": f"multipart/form-data; boundary={boundary}"
@@ -317,9 +348,7 @@ def call_cloudflare_image(prompt):
     except urllib.error.HTTPError as error:
         details = error.read().decode("utf-8", errors="replace")
         print("Cloudflare HTTP error:", error.code, details[:1000])
-        raise RuntimeError(
-            f"Cloudflare API вернул HTTP {error.code}: {details[:500]}"
-        )
+        raise RuntimeError(f"Cloudflare API вернул HTTP {error.code}: {details[:500]}")
     except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
         print("Cloudflare connection error:", repr(error))
         raise RuntimeError("Не удалось связаться с генератором. Попробуй ещё раз.")
@@ -1000,6 +1029,31 @@ def clean_markdown_for_telegram(text):
 
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
 
+@dp.message(F.photo)
+async def receive_photo_for_edit(message: Message):
+    user_id = message.from_user.id
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен. Обратись к администратору.")
+        return
+    if get_user_mode(user_id) != "photo":
+        await message.answer("Сначала выбери в меню «📸 Создать фото», затем отправь фотографию для редактирования.")
+        return
+
+    status = await message.answer("📥 Получаю исходную фотографию...")
+    try:
+        photo_file = await bot.get_file(message.photo[-1].file_id)
+        buffer = io.BytesIO()
+        await bot.download_file(photo_file.file_path, destination=buffer)
+        PENDING_EDIT_IMAGES[user_id] = prepare_reference_image(buffer.getvalue())
+        await status.edit_text(
+            "✅ Фото получено! Теперь напиши, что именно изменить.\n\n"
+            "Например: «Сделай так, будто я сижу дома, сохрани моё лицо и внешность»."
+        )
+    except Exception as error:
+        print("Photo upload error:", repr(error))
+        await status.edit_text("⚠️ Не удалось принять фото. Попробуй отправить его ещё раз.")
+
+
 @dp.message(F.text)
 async def handle_text(message: Message):
 
@@ -1054,15 +1108,18 @@ async def handle_text(message: Message):
             await message.answer("🎁 Генерации закончились. Купи пакет через кнопку «💳 Купить генерации» в меню.")
             return
 
+        reference_image = PENDING_EDIT_IMAGES.get(user_id)
         status = await message.answer(
-            "🎨 KYLE AI создаёт изображение... Это может занять немного времени."
+            "🖼️ KYLE AI редактирует исходное фото..." if reference_image
+            else "🎨 KYLE AI создаёт изображение... Это может занять немного времени."
         )
 
         try:
             try:
                 image_bytes = await asyncio.to_thread(
                     call_cloudflare_image,
-                    user_text
+                    user_text,
+                    reference_image
                 )
             except RuntimeError as first_error:
                 error_text = str(first_error)
@@ -1088,13 +1145,16 @@ async def handle_text(message: Message):
                 print("Retrying image generation with a safety-reviewed prompt")
                 image_bytes = await asyncio.to_thread(
                     call_cloudflare_image,
-                    safe_prompt
+                    safe_prompt,
+                    reference_image
                 )
 
             await message.answer_photo(
                 BufferedInputFile(image_bytes, filename="kyle-ai.png"),
                 caption=f"✨ Готово!\nБесплатных: {reservation['free']} · Купленных: {reservation['paid']}"
             )
+            if reference_image:
+                PENDING_EDIT_IMAGES.pop(user_id, None)
             await status.delete()
 
         except Exception as error:
