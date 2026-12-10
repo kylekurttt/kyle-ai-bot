@@ -5,6 +5,8 @@ import re
 import asyncio
 import io
 from PIL import Image, ImageOps
+from docx import Document
+from docx.shared import Pt
 import sqlite3
 import urllib.request
 import urllib.error
@@ -116,6 +118,7 @@ SYSTEM_PROMPT = """
 - Если не уверен, прямо обозначь степень неопределённости. Не выдумывай факты, ссылки, цены, личный опыт или результаты действий.
 - Если вопрос требует свежих данных, предупреди, что информация может измениться, и не изображай проверку, которой не было.
 - Если просят сделать конкретную работу, выполни её настолько полно, насколько позволяют доступные инструменты. Не подменяй результат обещанием.
+- Если пользователь просит реферат, сочинение, эссе, доклад или документ Word, подготовь полноценный связный материал с названием и логичными разделами, без разговорных вступлений и фраз от имени ассистента.
 - Объясняй сложное простым языком, без снисходительности.
 - Давай советы с учётом уже известных из переписки целей и ограничений. Не заставляй человека повторять контекст.
 - Если пользователь раздражён или указывает на ошибку, не спорь и не оправдывайся: спокойно выясни суть и исправь то, что можешь.
@@ -1293,6 +1296,55 @@ def clean_markdown_for_telegram(text):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+
+def is_document_request(text):
+    """Определяет запросы на создание скачиваемого документа Word."""
+    return bool(re.search(
+        r"\\b(word|docx|ворд|реферат|сочинени[ея]|эссе|доклад|курсовая|конспект|создай документ|сделай документ|оформи документ|текст в файл|сохрани в файл)\\b",
+        (text or "").lower()
+    ))
+
+
+def create_word_document(text):
+    """Создаёт аккуратно оформленный DOCX из ответа KYLE AI."""
+    document = Document()
+    normal = document.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(12)
+
+    lines = [line.rstrip() for line in (text or "").splitlines()]
+    first_content = next((line.strip() for line in lines if line.strip()), "Документ KYLE AI")
+    title = re.sub(r"^#+\\s*", "", first_content).strip().strip("*")
+    document.add_heading(title[:180] or "Документ KYLE AI", level=0)
+
+    skipped_title = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not skipped_title and line == first_content:
+            skipped_title = True
+            continue
+        if line.startswith("### "):
+            document.add_heading(line[4:].strip(), level=2)
+        elif line.startswith("## "):
+            document.add_heading(line[3:].strip(), level=1)
+        elif line.startswith("# "):
+            document.add_heading(line[2:].strip(), level=1)
+        elif re.match(r"^[-*•]\\s+", line):
+            document.add_paragraph(re.sub(r"^[-*•]\\s+", "", line), style="List Bullet")
+        elif re.match(r"^\\d+[.)]\\s+", line):
+            document.add_paragraph(re.sub(r"^\\d+[.)]\\s+", "", line), style="List Number")
+        else:
+            clean_line = re.sub(r"\\*\\*(.*?)\\*\\*", r"\\1", line)
+            clean_line = re.sub(r"(?<!\\*)\\*(?!\\*)(.*?)(?<!\\*)\\*(?!\\*)", r"\\1", clean_line)
+            document.add_paragraph(clean_line)
+
+    buffer = io.BytesIO()
+    document.save(buffer)
+    buffer.seek(0)
+    return buffer.getvalue()
+
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
 
 async def chat_idle_check(user_id, chat_id, activity_marker):
@@ -1504,9 +1556,19 @@ async def handle_text(message: Message):
 
             await status.delete()
 
-            answer = clean_markdown_for_telegram(answer)
-            for i in range(0, len(answer), 4000):
-                await message.answer(answer[i:i + 4000])
+            if is_document_request(user_text):
+                docx_bytes = await asyncio.to_thread(create_word_document, answer)
+                await message.answer_document(
+                    BufferedInputFile(
+                        docx_bytes,
+                        filename="kyle_ai_document.docx"
+                    ),
+                    caption="📄 Готово! Подготовил документ Word. Его можно открыть и редактировать."
+                )
+            else:
+                answer = clean_markdown_for_telegram(answer)
+                for i in range(0, len(answer), 4000):
+                    await message.answer(answer[i:i + 4000])
 
             schedule_chat_idle_check(user_id, message.chat.id)
 
