@@ -405,6 +405,10 @@ def photo_creative_director(user_id, user_text, has_reference=False):
         "Не генерируй изображение сам и не описывай технические детали. "
         "Задавай максимум ОДИН короткий вопрос за сообщение, только если ответ действительно нужен. "
         "Учитывай всю историю и не спрашивай повторно то, что уже известно. "
+        "По умолчанию пользователь ожидает ФОТОРЕАЛИЗМ: если он не просит другой стиль, подготовь промпт как для настоящей фотографии, а не рисунка. "
+        "Учитывай естественную текстуру кожи, реальные пропорции тела и лица, физически правдоподобный свет, натуральные цвета, детали материалов и окружения, реалистичную оптику камеры. "
+        "Исключай мультяшность, иллюстративность, аниме, пластиковую кожу, искусственный 3D-вид и чрезмерную ретушь. "
+        "Если пользователь явно просит аниме, мультфильм, иллюстрацию или другой художественный стиль, следуй именно его выбору. "
         "Если запрос уже достаточно понятен, сразу подготовь точный подробный промпт на английском "
         "для генератора, сохраняя пожелания пользователя. Не добавляй неподтверждённые детали. "
         + ("Пользователь загрузил исходное фото для редактирования. Важно сохранить личность, лицо и все детали, "
@@ -610,6 +614,24 @@ def get_image_output_size(input_image=None):
 
 
 def call_cloudflare_image(prompt, input_image=None):
+    # Фотореализм включён по умолчанию; явно запрошенные художественные стили сохраняем.
+    stylized_request = re.search(
+        r"\b(anime|manga|cartoon|comic|illustration|illustrated|painting|watercolor|oil painting|3d render|pixar|claymation|pixel art)\b|аниме|манга|мультфильм|мультяш|комикс|иллюстрац|рисован|акварел|маслян(ая|ой) живопись|пиксель-арт",
+        prompt,
+        flags=re.IGNORECASE
+    )
+    if not stylized_request:
+        prompt = (
+            "STRICT PHOTOREALISM — create a convincing real-world photograph, not artwork. "
+            "Natural human skin texture with subtle pores and realistic imperfections; "
+            "accurate facial anatomy and body proportions; physically plausible lighting and shadows; "
+            "natural color response, authentic materials and environmental details; realistic camera optics, "
+            "depth of field and photographic detail. No cartoon, no anime, no illustration, no painting, "
+            "no CGI, no 3D-render appearance, no plastic or waxy skin, no beauty-filter look. "
+            "The result must look like an actual photograph captured by a professional camera. "
+            "USER REQUEST: " + prompt
+        )
+
     if not CLOUDFLARE_API_TOKEN or not CLOUDFLARE_ACCOUNT_ID:
         raise RuntimeError(
             "Не заданы CLOUDFLARE_API_TOKEN или CLOUDFLARE_ACCOUNT_ID в Railway."
