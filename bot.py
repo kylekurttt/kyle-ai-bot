@@ -1035,13 +1035,13 @@ def transcribe_voice(audio_bytes):
         )
         model_succeeded = False
 
-        for attempt, delay in enumerate((0, 3), start=1):
+        for attempt in range(2):
             request = urllib.request.Request(
                 model_url, data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"}, method="POST"
             )
             try:
-                print(f"Gemini voice transcription: model={model_name}, attempt={attempt}")
+                print(f"Gemini voice transcription: model={model_name}, attempt={attempt + 1}")
                 with urllib.request.urlopen(request, timeout=90) as response:
                     result = json.loads(response.read().decode("utf-8"))
                 model_succeeded = True
@@ -1057,12 +1057,12 @@ def transcribe_voice(audio_bytes):
                     raise RuntimeError(
                         f"Ошибка распознавания голоса (Gemini HTTP {error.code})."
                     )
-                if attempt < 2:
-                    time.sleep(delay)
+                if attempt == 0:
+                    time.sleep(3)
             except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
                 print("Gemini transcription connection error:", model_name, repr(error))
-                if attempt < 2:
-                    time.sleep(delay)
+                if attempt == 0:
+                    time.sleep(3)
 
         if model_succeeded:
             break
