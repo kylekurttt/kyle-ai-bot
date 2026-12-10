@@ -500,8 +500,8 @@ async def admin_panel(message: Message):
         await message.answer("⛔ Доступ запрещён.")
         return
     await message.answer(
-        "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\\n\\n"
-        "Выбери раздел ниже.\\n"
+        "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\n\n"
+        "Выбери раздел ниже.\n"
         "Начислить генерации: /grant TELEGRAM_ID КОЛИЧЕСТВО",
         reply_markup=admin_menu()
     )
@@ -523,18 +523,18 @@ async def admin_actions(call: CallbackQuery):
             payments = conn.execute("SELECT COUNT(*), COALESCE(SUM(stars), 0) FROM payments").fetchone()
         if action == "home":
             await call.message.edit_text(
-                "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\\n\\n"
-                "Выбери раздел ниже.\\n"
+                "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\n\n"
+                "Выбери раздел ниже.\n"
                 "Начислить генерации: /grant TELEGRAM_ID КОЛИЧЕСТВО",
                 reply_markup=admin_menu()
             )
         else:
             await call.message.edit_text(
-                "📊 СТАТИСТИКА KYLE AI\\n\\n"
-                f"👥 Пользователей: {total_users}\\n"
-                f"🎁 Бесплатных генераций на балансах: {free_left}\\n"
-                f"📸 Купленных генераций на балансах: {paid_left}\\n"
-                f"💳 Успешных платежей: {payments[0]}\\n"
+                "📊 СТАТИСТИКА KYLE AI\n\n"
+                f"👥 Пользователей: {total_users}\n"
+                f"🎁 Бесплатных генераций на балансах: {free_left}\n"
+                f"📸 Купленных генераций на балансах: {paid_left}\n"
+                f"💳 Успешных платежей: {payments[0]}\n"
                 f"⭐ Получено Telegram Stars: {payments[1]}",
                 reply_markup=admin_menu()
             )
@@ -546,7 +546,7 @@ async def admin_actions(call: CallbackQuery):
             ).fetchall()
         if rows:
             lines = [f"• <code>{uid}</code> — 🎁 {free} / 📸 {paid}" for uid, free, paid in rows]
-            body = "👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ\\n(ID — бесплатные / купленные):\\n\\n" + "\\n".join(lines)
+            body = "👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ\n(ID — бесплатные / купленные):\n\n" + "\n".join(lines)
         else:
             body = "Пользователей пока нет."
         await call.message.edit_text(body, reply_markup=admin_menu(), parse_mode="HTML")
@@ -583,7 +583,7 @@ async def grant_credits(message: Message):
             (amount, target_id)
         )
     await message.answer(
-        f"✅ Пользователю <code>{target_id}</code> начислено {amount} генераций.\\n"
+        f"✅ Пользователю <code>{target_id}</code> начислено {amount} генераций.\n"
         f"Новый баланс: {get_photo_credits(target_id)}",
         parse_mode="HTML"
     )
