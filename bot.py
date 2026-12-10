@@ -279,7 +279,7 @@ def prepare_reference_image(image_bytes):
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            image.thumbnail((511, 511), Image.Resampling.LANCZOS)
             output = io.BytesIO()
             image.save(output, format="JPEG", quality=90, optimize=True)
             return output.getvalue()
