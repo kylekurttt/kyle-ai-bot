@@ -386,17 +386,32 @@ def record_successful_payment(user_id, pack_id, payment):
 # ========== CLOUDFLARE IMAGE API ==========
 
 def prepare_reference_image(image_bytes):
-    """Подготавливает исходное фото для FLUX.2: JPEG не больше 512x512."""
+    """Готовит фото для FLUX.2 Klein: входное изображение должно быть меньше 512x512."""
     try:
         with Image.open(io.BytesIO(image_bytes)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             image.thumbnail((511, 511), Image.Resampling.LANCZOS)
             output = io.BytesIO()
-            image.save(output, format="JPEG", quality=90, optimize=True)
+            image.save(output, format="JPEG", quality=95, optimize=True)
             return output.getvalue()
     except Exception as error:
         print("Reference image preparation error:", repr(error))
         raise RuntimeError("Не удалось обработать исходную фотографию. Попробуй отправить другое фото.")
+
+
+def get_image_output_size(input_image=None):
+    """Сохраняет пропорции исходного фото, чтобы не обрезать композицию при редактировании."""
+    if not input_image:
+        return 1024, 1024
+    try:
+        with Image.open(io.BytesIO(input_image)) as image:
+            width, height = image.size
+        scale = 1024 / max(width, height)
+        out_width = max(256, min(1920, int(round(width * scale / 16) * 16)))
+        out_height = max(256, min(1920, int(round(height * scale / 16) * 16)))
+        return out_width, out_height
+    except Exception:
+        return 1024, 1024
 
 
 def call_cloudflare_image(prompt, input_image=None):
@@ -405,19 +420,34 @@ def call_cloudflare_image(prompt, input_image=None):
             "Не заданы CLOUDFLARE_API_TOKEN или CLOUDFLARE_ACCOUNT_ID в Railway."
         )
 
+    # Для редактирования приоритет — исходная личность и точное выполнение команды.
+    # Не добавляем художественные детали, которых пользователь не просил.
     if input_image:
         prompt = (
-            "EDIT THE PROVIDED REFERENCE PHOTO. This is an image edit, not a new image. "
-            "Keep the exact same person from the reference: preserve their identity, "
-            "face, age appearance, hairstyle and recognizable features. Do not replace "
-            "the person, do not change their gender, and do not add another person. "
-            "Change only what the user's instruction explicitly requests. "
-            "Keep all other details as close to the original photo as possible. "
-            "User edit instruction: " + prompt
+            "PRECISE PHOTO EDIT. Use input_image_0 as the source photograph. "
+            "HIGHEST PRIORITY: preserve the exact identity of every person in the source. "
+            "Keep the same face and facial geometry: eyes, eyebrows, nose, lips, jawline, "
+            "cheeks, skin tone, age appearance and distinctive features. Keep the same "
+            "hairstyle and facial hair unless the user explicitly asks to change them. "
+            "Do not beautify, redesign, reinterpret, replace, blend, or regenerate the face. "
+            "Do not change the person's expression, gaze, pose, body proportions, or clothing "
+            "unless explicitly requested. Preserve all unmentioned objects and background "
+            "details. Make ONLY the specific changes stated by the user; everything else "
+            "must remain as close to the source photo as possible. "
+            "Follow the user's instruction literally. Do not invent extra elements, styles, "
+            "effects, camera angles, or scene changes. "
+            "USER'S EXACT EDIT REQUEST: " + prompt
         )
 
+    width, height = get_image_output_size(input_image)
     boundary = "----KYLEAI" + uuid.uuid4().hex
-    fields = {"prompt": prompt, "width": "1024", "height": "1024"}
+    fields = {
+        "prompt": prompt,
+        "width": str(width),
+        "height": str(height),
+        # Cloudflare documents guidance as the control for prompt adherence.
+        "guidance": "5"
+    }
     chunks = []
 
     for name, value in fields.items():
