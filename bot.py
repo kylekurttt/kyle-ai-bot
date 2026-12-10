@@ -1300,7 +1300,7 @@ def clean_markdown_for_telegram(text):
 def is_document_request(text):
     """Определяет запросы на создание скачиваемого документа Word."""
     return bool(re.search(
-        r"\\b(word|docx|ворд|реферат|сочинени[ея]|эссе|доклад|курсовая|конспект|создай документ|сделай документ|оформи документ|текст в файл|сохрани в файл)\\b",
+        r"\b(word|docx|ворд|реферат|сочинени[ея]|эссе|доклад|курсовая|конспект|создай документ|сделай документ|оформи документ|текст в файл|сохрани в файл)\b",
         (text or "").lower()
     ))
 
@@ -1314,7 +1314,7 @@ def create_word_document(text):
 
     lines = [line.rstrip() for line in (text or "").splitlines()]
     first_content = next((line.strip() for line in lines if line.strip()), "Документ KYLE AI")
-    title = re.sub(r"^#+\\s*", "", first_content).strip().strip("*")
+    title = re.sub(r"^#+\s*", "", first_content).strip().strip("*")
     document.add_heading(title[:180] or "Документ KYLE AI", level=0)
 
     skipped_title = False
@@ -1331,19 +1331,20 @@ def create_word_document(text):
             document.add_heading(line[3:].strip(), level=1)
         elif line.startswith("# "):
             document.add_heading(line[2:].strip(), level=1)
-        elif re.match(r"^[-*•]\\s+", line):
-            document.add_paragraph(re.sub(r"^[-*•]\\s+", "", line), style="List Bullet")
-        elif re.match(r"^\\d+[.)]\\s+", line):
-            document.add_paragraph(re.sub(r"^\\d+[.)]\\s+", "", line), style="List Number")
+        elif re.match(r"^[-*•]\s+", line):
+            document.add_paragraph(re.sub(r"^[-*•]\s+", "", line), style="List Bullet")
+        elif re.match(r"^\d+[.)]\s+", line):
+            document.add_paragraph(re.sub(r"^\d+[.)]\s+", "", line), style="List Number")
         else:
-            clean_line = re.sub(r"\\*\\*(.*?)\\*\\*", r"\\1", line)
-            clean_line = re.sub(r"(?<!\\*)\\*(?!\\*)(.*?)(?<!\\*)\\*(?!\\*)", r"\\1", clean_line)
+            clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+            clean_line = re.sub(r"(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)", r"\1", clean_line)
             document.add_paragraph(clean_line)
 
     buffer = io.BytesIO()
     document.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
+
 
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
 
