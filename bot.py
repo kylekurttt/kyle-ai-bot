@@ -6,7 +6,10 @@ import asyncio
 import io
 from PIL import Image, ImageOps
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, Cm
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 import sqlite3
 import urllib.request
 import urllib.error
@@ -118,7 +121,7 @@ SYSTEM_PROMPT = """
 - Если не уверен, прямо обозначь степень неопределённости. Не выдумывай факты, ссылки, цены, личный опыт или результаты действий.
 - Если вопрос требует свежих данных, предупреди, что информация может измениться, и не изображай проверку, которой не было.
 - Если просят сделать конкретную работу, выполни её настолько полно, насколько позволяют доступные инструменты. Не подменяй результат обещанием.
-- Если пользователь просит реферат, сочинение, эссе, доклад или документ Word, подготовь полноценный связный материал с названием и логичными разделами, без разговорных вступлений и фраз от имени ассистента.
+- Если пользователь просит реферат, сочинение, эссе, доклад, курсовую, дипломную или документ Word, подготовь полноценный учебный материал: цель, задачи, логичная структура, введение, основные разделы, заключение и список источников там, где это уместно. Не выдумывай источники, авторов, цитаты, статистику и номера ГОСТ; если точные данные неизвестны, обозначь, что их нужно проверить. Уточняй требования учебного заведения, если без них нельзя корректно оформить работу. Не обещай оценку или прохождение проверки.
 - Объясняй сложное простым языком, без снисходительности.
 - Давай советы с учётом уже известных из переписки целей и ограничений. Не заставляй человека повторять контекст.
 - Если пользователь раздражён или указывает на ошибку, не спорь и не оправдывайся: спокойно выясни суть и исправь то, что можешь.
@@ -1300,22 +1303,63 @@ def clean_markdown_for_telegram(text):
 def is_document_request(text):
     """Определяет запросы на создание скачиваемого документа Word."""
     return bool(re.search(
-        r"\b(word|docx|ворд|реферат|сочинени[ея]|эссе|доклад|курсовая|конспект|создай документ|сделай документ|оформи документ|напиши текст|создай текст|сделай текст|подготовь текст|текст в файл|сохрани в файл)\b",
+        r"\b(word|docx|ворд|реферат|сочинени[ея]|эссе|доклад|курсовая|диплом\w*|выпускная квалификационная|конспект|создай документ|сделай документ|оформи документ|напиши текст|создай текст|сделай текст|подготовь текст|текст в файл|сохрани в файл)\b",
         (text or "").lower()
     ))
 
 
 def create_word_document(text):
-    """Создаёт аккуратно оформленный DOCX из ответа KYLE AI."""
+    """Создаёт DOCX с базовым академическим оформлением; требования вуза имеют приоритет."""
     document = Document()
+    section = document.sections[0]
+
+    # Распространённый учебный шаблон: поля, шрифт и интервалы.
+    section.top_margin = Cm(2)
+    section.bottom_margin = Cm(2)
+    section.left_margin = Cm(3)
+    section.right_margin = Cm(1.5)
+
     normal = document.styles["Normal"]
-    normal.font.name = "Arial"
-    normal.font.size = Pt(12)
+    normal.font.name = "Times New Roman"
+    normal.font.size = Pt(14)
+    normal._element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
+    normal.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    normal.paragraph_format.first_line_indent = Cm(1.25)
+    normal.paragraph_format.line_spacing = 1.5
+    normal.paragraph_format.space_before = Pt(0)
+    normal.paragraph_format.space_after = Pt(0)
+
+    for style_name in ("Heading 1", "Heading 2", "Heading 3"):
+        style = document.styles[style_name]
+        style.font.name = "Times New Roman"
+        style.font.size = Pt(14)
+        style.font.bold = True
+        style._element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
+        style.paragraph_format.first_line_indent = Cm(0)
+        style.paragraph_format.line_spacing = 1.5
+        style.paragraph_format.space_before = Pt(12)
+        style.paragraph_format.space_after = Pt(6)
+        style.paragraph_format.keep_with_next = True
+
+    # Номер страницы в нижнем колонтитуле.
+    footer = section.footer
+    footer_paragraph = footer.paragraphs[0]
+    footer_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    field = OxmlElement("w:fldSimple")
+    field.set(qn("w:instr"), "PAGE")
+    footer_paragraph._p.append(field)
 
     lines = [line.rstrip() for line in (text or "").splitlines()]
-    first_content = next((line.strip() for line in lines if line.strip()), "Документ KYLE AI")
+    first_content = next((line.strip() for line in lines if line.strip()), "Учебная работа")
     title = re.sub(r"^#+\s*", "", first_content).strip().strip("*")
-    document.add_heading(title[:180] or "Документ KYLE AI", level=0)
+    title_paragraph = document.add_paragraph()
+    title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_paragraph.paragraph_format.first_line_indent = Cm(0)
+    title_paragraph.paragraph_format.space_after = Pt(18)
+    title_run = title_paragraph.add_run(title[:180] or "Учебная работа")
+    title_run.bold = True
+    title_run.font.name = "Times New Roman"
+    title_run.font.size = Pt(16)
 
     skipped_title = False
     for raw_line in lines:
@@ -1326,19 +1370,33 @@ def create_word_document(text):
             skipped_title = True
             continue
         if line.startswith("### "):
-            document.add_heading(line[4:].strip(), level=2)
+            paragraph = document.add_heading(line[4:].strip(), level=2)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
         elif line.startswith("## "):
-            document.add_heading(line[3:].strip(), level=1)
+            paragraph = document.add_heading(line[3:].strip(), level=1)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         elif line.startswith("# "):
-            document.add_heading(line[2:].strip(), level=1)
+            paragraph = document.add_heading(line[2:].strip(), level=1)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         elif re.match(r"^[-*•]\s+", line):
-            document.add_paragraph(re.sub(r"^[-*•]\s+", "", line), style="List Bullet")
+            paragraph = document.add_paragraph(
+                re.sub(r"^[-*•]\s+", "", line), style="List Bullet"
+            )
+            paragraph.paragraph_format.left_indent = Cm(1.25)
+            paragraph.paragraph_format.first_line_indent = Cm(0)
         elif re.match(r"^\d+[.)]\s+", line):
-            document.add_paragraph(re.sub(r"^\d+[.)]\s+", "", line), style="List Number")
+            paragraph = document.add_paragraph(
+                re.sub(r"^\d+[.)]\s+", "", line), style="List Number"
+            )
+            paragraph.paragraph_format.left_indent = Cm(1.25)
+            paragraph.paragraph_format.first_line_indent = Cm(0)
         else:
             clean_line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
             clean_line = re.sub(r"(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)", r"\1", clean_line)
-            document.add_paragraph(clean_line)
+            paragraph = document.add_paragraph(clean_line)
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            paragraph.paragraph_format.first_line_indent = Cm(1.25)
+            paragraph.paragraph_format.line_spacing = 1.5
 
     buffer = io.BytesIO()
     document.save(buffer)
