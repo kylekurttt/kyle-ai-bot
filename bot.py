@@ -1021,20 +1021,35 @@ def transcribe_voice(audio_bytes):
         }],
         "generationConfig": {"temperature": 0, "maxOutputTokens": 700}
     }
-    request = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST"
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        details = error.read().decode("utf-8", errors="replace")
-        print("Gemini transcription HTTP error:", error.code, details[:700])
-        raise RuntimeError(f"Не удалось распознать голос (Gemini HTTP {error.code}).")
-    except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
-        print("Gemini transcription connection error:", repr(error))
-        raise RuntimeError("Сервис распознавания речи временно недоступен.")
+    retry_delays = (2, 4, 8)
+    result = None
+    last_error = None
+
+    for attempt in range(len(retry_delays) + 1):
+        request = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST"
+        )
+        try:
+            print(f"Gemini transcription: attempt {attempt + 1}")
+            with urllib.request.urlopen(request, timeout=90) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as error:
+            details = error.read().decode("utf-8", errors="replace")
+            last_error = error
+            print("Gemini transcription HTTP error:", error.code, details[:700])
+            if error.code not in (429, 500, 502, 503, 504) or attempt >= len(retry_delays):
+                raise RuntimeError(f"Не удалось распознать голос (Gemini HTTP {error.code}).")
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
+            last_error = error
+            print("Gemini transcription connection error:", repr(error))
+            if attempt >= len(retry_delays):
+                raise RuntimeError("Сервис распознавания речи временно недоступен.")
+        time.sleep(retry_delays[attempt])
+
+    if result is None:
+        raise RuntimeError("Сервис распознавания речи временно недоступен. Попробуй ещё раз.")
 
     candidates = result.get("candidates", [])
     parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
