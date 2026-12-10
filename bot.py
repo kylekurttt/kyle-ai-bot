@@ -208,6 +208,13 @@ def init_db():
                 created_at INTEGER NOT NULL
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS photo_dialogs (
+                user_id INTEGER PRIMARY KEY,
+                history_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            )
+        """)
 
 
 def set_user_mode(user_id, mode):
@@ -358,6 +365,98 @@ def get_pending_preview(user_id):
 def delete_pending_preview(user_id):
     with sqlite3.connect(DB) as conn:
         conn.execute("DELETE FROM pending_previews WHERE user_id = ?", (user_id,))
+
+
+def load_photo_dialog(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT history_json FROM photo_dialogs WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        return []
+    try:
+        value = json.loads(row[0])
+        return value if isinstance(value, list) else []
+    except (TypeError, json.JSONDecodeError):
+        return []
+
+
+def save_photo_dialog(user_id, history):
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT INTO photo_dialogs (user_id, history_json, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET history_json=excluded.history_json, updated_at=excluded.updated_at",
+            (user_id, json.dumps(history[-12:], ensure_ascii=False), int(time.time()))
+        )
+
+
+def clear_photo_dialog(user_id):
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM photo_dialogs WHERE user_id = ?", (user_id,))
+
+
+def photo_creative_director(user_id, user_text, has_reference=False):
+    """Ведёт короткий диалог о желаемом изображении и возвращает вопрос или готовый промпт."""
+    history = load_photo_dialog(user_id)
+    history.append({"role": "user", "text": user_text})
+    history = history[-12:]
+
+    system = (
+        "Ты — креативный директор KYLE AI Photo Studio. Ты общаешься с пользователем по-русски "
+        "как живой, внимательный помощник и помогаешь уточнить задумку перед генерацией картинки. "
+        "Не генерируй изображение сам и не описывай технические детали. "
+        "Задавай максимум ОДИН короткий вопрос за сообщение, только если ответ действительно нужен. "
+        "Учитывай всю историю и не спрашивай повторно то, что уже известно. "
+        "Если запрос уже достаточно понятен, сразу подготовь точный подробный промпт на английском "
+        "для генератора, сохраняя пожелания пользователя. Не добавляй неподтверждённые детали. "
+        + ("Пользователь загрузил исходное фото для редактирования. Важно сохранить личность, лицо и все детали, "
+           "которые пользователь не просил менять. Уточняй только, если неясно, что именно изменить. "
+           if has_reference else "Пользователь создаёт новое изображение с нуля. ")
+        + "Если пользователь явно говорит «генерируй», «создавай», «всё, делай» или подтверждает готовый вариант, "
+        "не задавай новых вопросов — сформируй промпт. "
+        "Верни СТРОГО один JSON-объект без Markdown: "
+        '{"action":"ask","message":"один естественный вопрос"} ИЛИ '
+        '{"action":"generate","message":"короткая фраза, что ты понял","prompt":"готовый подробный промпт на английском"}. '
+        "Если запрос опасный или запрещённый, не обходи ограничения: верни action ask с просьбой изменить запрос."
+    )
+
+    payload = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": [{
+            "role": "user",
+            "parts": [{"text": "История диалога в JSON:\n" + json.dumps(history, ensure_ascii=False)
+                      + "\n\nОбработай последнее сообщение с учётом всей истории."}]
+        }],
+        "generationConfig": {"temperature": 0.45, "maxOutputTokens": 500}
+    }
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL + ":generateContent?" + urlencode({"key": GEMINI_API_KEY})
+    )
+    request = urllib.request.Request(
+        url, data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    raw = "\n".join(part.get("text", "") for part in parts).strip()
+    raw = re.sub(r"^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$", "", raw, flags=re.I)
+    try:
+        decision = json.loads(raw)
+    except json.JSONDecodeError:
+        decision = {"action": "ask", "message": "Расскажи чуть подробнее, каким ты представляешь результат?"}
+
+    if decision.get("action") == "generate" and isinstance(decision.get("prompt"), str) and decision["prompt"].strip():
+        history.append({"role": "assistant", "text": decision.get("message", "Кажется, я понял задумку. Создаю!")})
+        clear_photo_dialog(user_id)
+        return {"action": "generate", "message": decision.get("message", "Кажется, я понял задумку. Создаю!"),
+                "prompt": decision["prompt"].strip()[:4000]}
+
+    question = decision.get("message")
+    if not isinstance(question, str) or not question.strip():
+        question = "Какой результат ты хочешь получить? Опиши немного подробнее."
+    history.append({"role": "assistant", "text": question.strip()})
+    save_photo_dialog(user_id, history)
+    return {"action": "ask", "message": question.strip()[:900]}
 
 
 def consume_photo_credit(user_id):
@@ -1745,6 +1844,31 @@ async def handle_text(message: Message):
 
     if mode == "photo":
 
+        try:
+            photo_decision = await asyncio.to_thread(
+                photo_creative_director,
+                user_id,
+                user_text,
+                bool(PENDING_EDIT_IMAGES.get(user_id))
+            )
+        except Exception as error:
+            print("Photo conversation error:", repr(error))
+            await message.answer(
+                "Не удалось обработать задумку прямо сейчас. Попробуй сформулировать её ещё раз.",
+                reply_markup=main_keyboard()
+            )
+            return
+
+        if photo_decision["action"] == "ask":
+            await message.answer(
+                "🎨 " + photo_decision["message"],
+                reply_markup=main_keyboard()
+            )
+            return
+
+        generation_prompt = photo_decision["prompt"]
+        await message.answer("Понял тебя. " + photo_decision["message"])
+
         reservation = reserve_photo(user_id)
         if reservation is None:
             existing_preview = get_pending_preview(user_id)
@@ -1761,7 +1885,7 @@ async def handle_text(message: Message):
             status_preview = await message.answer("🎨 Бесплатные попытки закончились. Создаю изображение для предпросмотра...")
             try:
                 reference_image = PENDING_EDIT_IMAGES.get(user_id)
-                preview_original = await asyncio.to_thread(call_cloudflare_image, user_text, reference_image)
+                preview_original = await asyncio.to_thread(call_cloudflare_image, generation_prompt, reference_image)
                 save_pending_preview(user_id, preview_original)
                 blurred = await asyncio.to_thread(make_blurred_preview, preview_original)
                 await status_preview.delete()
@@ -1793,7 +1917,7 @@ async def handle_text(message: Message):
             try:
                 image_bytes = await asyncio.to_thread(
                     call_cloudflare_image,
-                    user_text,
+                    generation_prompt,
                     reference_image
                 )
             except RuntimeError as first_error:
