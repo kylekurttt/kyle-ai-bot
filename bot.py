@@ -98,6 +98,12 @@ def init_db():
         if "is_blocked" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0")
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS premium_subscriptions (user_id INTEGER PRIMARY KEY, telegram_payment_charge_id TEXT NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS premium_payments (telegram_payment_charge_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, stars INTEGER NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS payments (
                 telegram_payment_charge_id TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -157,6 +163,32 @@ def get_photo_credits(user_id):
     with sqlite3.connect(DB) as conn:
         row = conn.execute("SELECT photo_credits FROM users WHERE user_id = ?", (user_id,)).fetchone()
     return row[0] if row else 0
+
+
+def get_premium_expiry(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT expires_at FROM premium_subscriptions WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row and row[0] > int(time.time()) else 0
+
+
+def is_premium(user_id):
+    return get_premium_expiry(user_id) > int(time.time())
+
+
+def record_premium_payment(user_id, payment):
+    if payment.currency != "XTR" or payment.total_amount != 499:
+        raise ValueError("Invalid Premium payment")
+    expiry = payment.subscription_expiration_date
+    if not expiry:
+        raise ValueError("Missing subscription expiration date")
+    expires_at = int(expiry.timestamp())
+    now = int(time.time())
+    with sqlite3.connect(DB) as conn:
+        cur = conn.execute("INSERT OR IGNORE INTO premium_payments VALUES (?,?,?,?,?)", (payment.telegram_payment_charge_id,user_id,payment.total_amount,expires_at,now))
+        if cur.rowcount == 0: return False, expires_at
+        conn.execute("""INSERT INTO premium_subscriptions VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET telegram_payment_charge_id=excluded.telegram_payment_charge_id, expires_at=MAX(premium_subscriptions.expires_at,excluded.expires_at), updated_at=excluded.updated_at""", (user_id,payment.telegram_payment_charge_id,expires_at,now))
+        conn.execute("UPDATE users SET photo_credits = photo_credits + 30 WHERE user_id = ?", (user_id,))
+    return True, expires_at
 
 
 def record_successful_payment(user_id, pack_id, payment):
@@ -788,8 +820,11 @@ async def send_pack_invoice(call: CallbackQuery):
 async def process_pre_checkout(query):
     try:
         parts = query.invoice_payload.split(":")
-        pack = PHOTO_PACKS.get(parts[2]) if len(parts) == 4 and parts[0] == "kyleai" else None
-        valid = pack and int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == pack["stars"]
+        if len(parts) == 3 and parts[0] == "kylepremium":
+            valid = int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == 499
+        else:
+            pack = PHOTO_PACKS.get(parts[2]) if len(parts) == 4 and parts[0] == "kyleai" else None
+            valid = bool(pack and int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == pack["stars"])
         await query.answer(ok=bool(valid), error_message=None if valid else "Заказ не прошёл проверку. Создай новый счёт.")
     except Exception:
         await query.answer(ok=False, error_message="Не удалось проверить заказ. Создай новый счёт.")
@@ -800,6 +835,14 @@ async def successful_payment(message: Message):
     payment = message.successful_payment
     try:
         parts = payment.invoice_payload.split(":")
+        if len(parts) == 3 and parts[0] == "kylepremium" and int(parts[1]) == message.from_user.id:
+            done, expires_at = record_premium_payment(message.from_user.id, payment)
+            if not done:
+                await message.answer("Этот платёж Premium уже обработан.")
+                return
+            expiry_text = time.strftime("%d.%m.%Y", time.localtime(expires_at))
+            await message.answer("💎 KYLE AI PREMIUM активирован!\n\nДействует до: " + expiry_text + "\n📸 Начислено 30 дополнительных генераций.\n🔄 Автопродление включено через Telegram Stars.")
+            return
         if len(parts) != 4 or parts[0] != "kyleai" or int(parts[1]) != message.from_user.id:
             raise ValueError("Invalid payload")
         pack_id = parts[2]
@@ -816,17 +859,43 @@ async def successful_payment(message: Message):
 
 @dp.callback_query(F.data == "premium")
 async def premium(call: CallbackQuery):
-
-    await call.message.answer(
-        "💎 KYLE AI PREMIUM\n\n"
-        "В Premium планируются:\n\n"
-        "✨ Расширенные возможности ИИ\n"
-        "📸 Генерация фотографий\n"
-        "⚡ Повышенные лимиты\n\n"
-        "Система оплаты будет подключена отдельно."
-    )
-
+    if is_user_blocked(call.from_user.id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
+    expiry = get_premium_expiry(call.from_user.id)
+    if expiry:
+        await call.message.answer("💎 KYLE AI PREMIUM активен до " + time.strftime("%d.%m.%Y", time.localtime(expiry)) + ".\nАвтопродление управляется в Telegram.")
+    else:
+        await call.message.answer(
+            "💎 KYLE AI PREMIUM\n\n🧠 Расширенные возможности ИИ\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
+            ])
+        )
     await call.answer()
+
+
+@dp.callback_query(F.data == "premium:subscribe")
+async def subscribe_premium(call: CallbackQuery):
+    if is_user_blocked(call.from_user.id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
+    if is_premium(call.from_user.id):
+        await call.answer("У тебя уже активен Premium.", show_alert=True)
+        return
+    await bot.send_invoice(
+        chat_id=call.from_user.id,
+        title="KYLE AI PREMIUM — 30 дней",
+        description="Подписка Premium: расширенные возможности ИИ и 30 дополнительных генераций в месяц.",
+        payload=f"kylepremium:{call.from_user.id}:{uuid.uuid4().hex}",
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label="KYLE AI PREMIUM / 30 дней", amount=499)],
+        subscription_period=2592000,
+        start_parameter="kyleai_premium"
+    )
+    await call.answer("Счёт на подписку отправлен")
+
 
 # ========== ПРОФИЛЬ ==========
 
@@ -839,7 +908,7 @@ async def profile(call: CallbackQuery):
         f"ID: {user_id}\n"
         f"Бесплатных генераций: {get_free_photos(user_id)}\n"
         f"Купленных генераций: {get_photo_credits(user_id)}\n"
-        "Статус: KYLE AI USER"
+        + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}" if is_premium(user_id) else "Статус: KYLE AI USER")
     )
     await call.answer()
 
