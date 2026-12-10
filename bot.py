@@ -4,6 +4,7 @@ import json
 import re
 import asyncio
 import io
+import edge_tts
 from PIL import Image, ImageOps, ImageFilter
 from docx import Document
 from docx.shared import Pt, Cm
@@ -992,6 +993,78 @@ def rewrite_image_prompt_safely(original_prompt):
     return rewritten
 
 
+# ========== ГОЛОСОВОЙ ПОМОЩНИК KYLE VOICE ==========
+
+def transcribe_voice(audio_bytes):
+    """Распознаёт Telegram voice message через Gemini и возвращает только текст."""
+    if len(audio_bytes) > 20 * 1024 * 1024:
+        raise RuntimeError("Голосовое сообщение слишком большое. Отправь запись покороче.")
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL + ":generateContent?" + urlencode({"key": GEMINI_API_KEY})
+    )
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": (
+                    "Точно распознай речь в аудиозаписи. Верни только дословный текст "
+                    "распознанной речи на языке говорящего. Не отвечай на вопросы из аудио, "
+                    "не добавляй пояснений и не выдумывай слова. Если речи нет, верни [РЕЧЬ НЕ РАСПОЗНАНА]."
+                )},
+                {"inline_data": {
+                    "mime_type": "audio/ogg",
+                    "data": base64.b64encode(audio_bytes).decode("ascii")
+                }}
+            ]
+        }],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 700}
+    }
+    request = urllib.request.Request(
+        url, data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        details = error.read().decode("utf-8", errors="replace")
+        print("Gemini transcription HTTP error:", error.code, details[:700])
+        raise RuntimeError(f"Не удалось распознать голос (Gemini HTTP {error.code}).")
+    except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
+        print("Gemini transcription connection error:", repr(error))
+        raise RuntimeError("Сервис распознавания речи временно недоступен.")
+
+    candidates = result.get("candidates", [])
+    parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+    transcript = " ".join(part.get("text", "") for part in parts).strip()
+    transcript = re.sub(r"^\s*\x60{3}.*?\n|\n\s*\x60{3}\s*$", "", transcript, flags=re.S)
+    if not transcript or "[РЕЧЬ НЕ РАСПОЗНАНА]" in transcript.upper():
+        raise RuntimeError("Я не расслышал речь. Попробуй записать голосовое ещё раз.")
+    return transcript[:5000]
+
+
+async def synthesize_voice(text):
+    """Озвучивает ответ по-русски; Edge TTS отдаёт MP3, который Telegram принимает как voice."""
+    speech_text = text.strip()
+    if len(speech_text) > 3500:
+        speech_text = speech_text[:3450].rsplit(" ", 1)[0] + ". Полный ответ есть выше в чате."
+    communicate = edge_tts.Communicate(
+        speech_text,
+        voice="ru-RU-DmitryNeural",
+        rate="+0%",
+        volume="+0%"
+    )
+    audio = bytearray()
+    async for chunk in communicate.stream():
+        if chunk.get("type") == "audio":
+            audio.extend(chunk.get("data", b""))
+    if not audio:
+        raise RuntimeError("Не удалось создать голосовой ответ.")
+    return bytes(audio)
+
+
 # ========== ОБЩЕНИЕ С ИИ ==========
 
 async def ask_gemini(user_id, text, premium=False):
@@ -1848,6 +1921,53 @@ async def keyboard_main_menu(message: Message):
     clear_user_mode(message.from_user.id)
     PENDING_EDIT_IMAGES.pop(message.from_user.id, None)
     await message.answer(main_menu_caption(), reply_markup=main_keyboard(), parse_mode="HTML")
+
+
+@dp.message(F.voice)
+async def handle_voice_message(message: Message):
+    user_id = message.from_user.id
+
+    if is_user_blocked(user_id):
+        await message.answer("⛔ Твой доступ к KYLE AI ограничен.")
+        return
+
+    if get_user_mode(user_id) != "chat":
+        await message.answer(
+            "🎙️ Чтобы поговорить со мной голосом, сначала выбери «🧠 ИИ-чат» в главном меню."
+        )
+        return
+
+    stop_chat_idle_check(user_id)
+    status = await message.answer("🎧 Слушаю тебя...")
+    try:
+        voice_file = await bot.get_file(message.voice.file_id)
+        audio_buffer = io.BytesIO()
+        await bot.download_file(voice_file.file_path, destination=audio_buffer)
+        transcript = await asyncio.to_thread(transcribe_voice, audio_buffer.getvalue())
+
+        await status.edit_text("🗣️ Я услышал: " + transcript[:900])
+        answer = await ask_gemini(
+            user_id,
+            transcript,
+            premium=is_premium(user_id)
+        )
+        voice_bytes = await synthesize_voice(answer)
+        await message.answer_voice(
+            BufferedInputFile(voice_bytes, filename="kyle-ai-answer.mp3"),
+            reply_markup=main_keyboard()
+        )
+        schedule_chat_idle_check(user_id, message.chat.id)
+
+    except Exception as error:
+        print("Voice assistant error:", repr(error))
+        try:
+            await status.edit_text(
+                "⚠️ Не получилось обработать голосовое сообщение. "
+                + str(error)[:250]
+            )
+        except Exception:
+            await message.answer("⚠️ Не получилось обработать голосовое сообщение. Попробуй ещё раз.")
+        schedule_chat_idle_check(user_id, message.chat.id)
 
 
 @dp.message(F.photo)
