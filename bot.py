@@ -1281,7 +1281,10 @@ async def keyboard_profile(message: Message):
         f"Баланс: {get_coins(user_id)} 🪙 KYLE COINS\n"
         + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}"
            if is_premium(user_id) else "Статус: KYLE AI USER"),
-        reply_markup=main_keyboard()
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🪙 Пополнить монетки", callback_data="coins:topup")],
+            [InlineKeyboardButton(text="📜 История операций", callback_data="coins:history")]
+        ])
     )
 
 
