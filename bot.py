@@ -202,6 +202,13 @@ def init_db():
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_memories (
+                user_id INTEGER PRIMARY KEY,
+                memory_text TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS pending_previews (
                 user_id INTEGER PRIMARY KEY,
                 image_blob BLOB NOT NULL,
@@ -266,6 +273,31 @@ def save_chat_history(user_id, history):
             "last_activity=excluded.last_activity",
             (user_id, json.dumps(history, ensure_ascii=False), int(time.time()))
         )
+
+def get_user_memory(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute(
+            "SELECT memory_text FROM user_memories WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    return row[0] if row else ""
+
+
+def save_user_memory(user_id, memory_text):
+    memory_text = memory_text.strip()
+    if not memory_text:
+        return
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT INTO user_memories (user_id, memory_text, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET memory_text=excluded.memory_text, "
+            "updated_at=excluded.updated_at",
+            (user_id, memory_text[:4000], int(time.time()))
+        )
+
+
+def delete_user_memory(user_id):
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM user_memories WHERE user_id = ?", (user_id,))
 
 
 def register_user(user_id):
@@ -772,7 +804,7 @@ def main_menu_caption():
 
 # ========== GEMINI API ==========
 
-def call_gemini(history, max_output_tokens=1200, premium=False):
+def call_gemini(history, max_output_tokens=1200, premium=False, memory_text=""):
 
     url = (
         "https://generativelanguage.googleapis.com/"
@@ -782,9 +814,17 @@ def call_gemini(history, max_output_tokens=1200, premium=False):
         + urlencode({"key": GEMINI_API_KEY})
     )
 
+    system_prompt = PREMIUM_SYSTEM_PROMPT if premium else SYSTEM_PROMPT
+    if memory_text:
+        system_prompt += (
+            "\\n\\nКОНТЕКСТ, КОТОРЫЙ ПОЛЬЗОВАТЕЛЬ ПОПРОСИЛ ЗАПОМНИТЬ "
+            "(используй уместно, не повторяй без необходимости):\\n"
+            + memory_text[:4000]
+        )
+
     payload = {
         "system_instruction": {
-            "parts": [{"text": PREMIUM_SYSTEM_PROMPT if premium else SYSTEM_PROMPT}]
+            "parts": [{"text": system_prompt}]
         },
         "contents": history,
         "generationConfig": {
@@ -981,7 +1021,8 @@ async def ask_gemini(user_id, text, premium=False):
                 call_gemini,
                 history.copy(),
                 2400 if premium else 1200,
-                premium
+                premium,
+                get_user_memory(user_id)
             )
 
             history.append({
@@ -1011,6 +1052,34 @@ def admin_menu():
 
 def is_admin(user_id):
     return bool(ADMIN_ID) and user_id == ADMIN_ID
+
+
+@dp.message(Command("remember"))
+async def remember_user_fact(message: Message):
+    user_id = message.from_user.id
+    fact = (message.text or "").partition(" ")[2].strip()
+    if not fact:
+        await message.answer("Напиши, что сохранить. Пример: /remember Я предпочитаю короткие ответы.")
+        return
+    current = get_user_memory(user_id)
+    combined = (current + "\\n• " + fact).strip() if current else "• " + fact
+    save_user_memory(user_id, combined)
+    await message.answer("🧠 Сохранил. Буду учитывать это в следующих разговорах.")
+
+
+@dp.message(Command("memory"))
+async def show_user_memory(message: Message):
+    memory_text = get_user_memory(message.from_user.id)
+    if memory_text:
+        await message.answer("🧠 ТВОЯ ПАМЯТЬ KYLE AI\\n\\n" + memory_text)
+    else:
+        await message.answer("Пока память пустая. Сохрани факт командой /remember текст.")
+
+
+@dp.message(Command("forgetmemory"))
+async def forget_user_memory(message: Message):
+    delete_user_memory(message.from_user.id)
+    await message.answer("Память очищена. История переписки при этом не удаляется.")
 
 
 @dp.message(Command("admin"))
