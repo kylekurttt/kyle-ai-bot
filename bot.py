@@ -1108,15 +1108,30 @@ def transcribe_voice(audio_bytes):
 
 
 async def synthesize_voice(text):
-    """Озвучивает ответ по-русски; Edge TTS отдаёт MP3, который Telegram принимает как voice."""
-    speech_text = text.strip()
+    """Создаёт спокойную, более низкую и естественную русскую речь через бесплатный Edge TTS."""
+    speech_text = str(text or "").strip()
+
+    # Не озвучиваем Markdown-разметку, ссылки и технические символы.
+    speech_text = re.sub(r"```.*?```", " ", speech_text, flags=re.S)
+    speech_text = re.sub(r"https?://\S+", "ссылка", speech_text)
+    speech_text = re.sub(r"!?\[([^\]]+)\]\([^)]*\)", r"\1", speech_text)
+    speech_text = re.sub(r"^\s{0,3}#{1,6}\s*", "", speech_text, flags=re.M)
+    speech_text = re.sub(r"[*_~`]", "", speech_text)
+    speech_text = re.sub(r"^\s*[-•]\s*", "", speech_text, flags=re.M)
+    speech_text = re.sub(r"\n{3,}", "\n\n", speech_text)
+    speech_text = re.sub(r"[ \t]{2,}", " ", speech_text).strip()
+
+    if not speech_text:
+        raise RuntimeError("В ответе нет текста для озвучивания.")
     if len(speech_text) > 3500:
         speech_text = speech_text[:3450].rsplit(" ", 1)[0] + ". Полный ответ есть выше в чате."
+
     communicate = edge_tts.Communicate(
         speech_text,
-        voice="ru-RU-DmitryNeural",
-        rate="+0%",
-        volume="+0%"
+        voice=os.getenv("KYLE_TTS_VOICE", "ru-RU-DmitryNeural"),
+        rate=os.getenv("KYLE_TTS_RATE", "-6%"),
+        pitch=os.getenv("KYLE_TTS_PITCH", "-3Hz"),
+        volume=os.getenv("KYLE_TTS_VOLUME", "+0%")
     )
     audio = bytearray()
     async for chunk in communicate.stream():
