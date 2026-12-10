@@ -479,6 +479,115 @@ async def ask_gemini(user_id, text):
                 history.pop()
             raise
 
+
+# ========== АДМИН-ПАНЕЛЬ ==========
+
+def admin_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📊 Статистика", callback_data="admin:stats")],
+        [InlineKeyboardButton(text="👥 Последние пользователи", callback_data="admin:users")],
+        [InlineKeyboardButton(text="🔄 Обновить панель", callback_data="admin:home")],
+    ])
+
+
+def is_admin(user_id):
+    return bool(ADMIN_ID) and user_id == ADMIN_ID
+
+
+@dp.message(Command("admin"))
+async def admin_panel(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    await message.answer(
+        "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\\n\\n"
+        "Выбери раздел ниже.\\n"
+        "Начислить генерации: /grant TELEGRAM_ID КОЛИЧЕСТВО",
+        reply_markup=admin_menu()
+    )
+
+
+@dp.callback_query(F.data.startswith("admin:"))
+async def admin_actions(call: CallbackQuery):
+    if not is_admin(call.from_user.id):
+        await call.answer("⛔ Нет доступа", show_alert=True)
+        return
+
+    action = call.data.split(":", 1)[1]
+
+    if action in ("home", "stats"):
+        with sqlite3.connect(DB) as conn:
+            total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            free_left = conn.execute("SELECT COALESCE(SUM(free_photos), 0) FROM users").fetchone()[0]
+            paid_left = conn.execute("SELECT COALESCE(SUM(photo_credits), 0) FROM users").fetchone()[0]
+            payments = conn.execute("SELECT COUNT(*), COALESCE(SUM(stars), 0) FROM payments").fetchone()
+        if action == "home":
+            await call.message.edit_text(
+                "👑 KYLE AI — ПАНЕЛЬ АДМИНИСТРАТОРА\\n\\n"
+                "Выбери раздел ниже.\\n"
+                "Начислить генерации: /grant TELEGRAM_ID КОЛИЧЕСТВО",
+                reply_markup=admin_menu()
+            )
+        else:
+            await call.message.edit_text(
+                "📊 СТАТИСТИКА KYLE AI\\n\\n"
+                f"👥 Пользователей: {total_users}\\n"
+                f"🎁 Бесплатных генераций на балансах: {free_left}\\n"
+                f"📸 Купленных генераций на балансах: {paid_left}\\n"
+                f"💳 Успешных платежей: {payments[0]}\\n"
+                f"⭐ Получено Telegram Stars: {payments[1]}",
+                reply_markup=admin_menu()
+            )
+
+    elif action == "users":
+        with sqlite3.connect(DB) as conn:
+            rows = conn.execute(
+                "SELECT user_id, free_photos, photo_credits FROM users ORDER BY rowid DESC LIMIT 10"
+            ).fetchall()
+        if rows:
+            lines = [f"• <code>{uid}</code> — 🎁 {free} / 📸 {paid}" for uid, free, paid in rows]
+            body = "👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ\\n(ID — бесплатные / купленные):\\n\\n" + "\\n".join(lines)
+        else:
+            body = "Пользователей пока нет."
+        await call.message.edit_text(body, reply_markup=admin_menu(), parse_mode="HTML")
+
+    else:
+        await call.answer("Неизвестный раздел")
+        return
+
+    await call.answer()
+
+
+@dp.message(Command("grant"))
+async def grant_credits(message: Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3:
+        await message.answer("Формат: /grant TELEGRAM_ID КОЛИЧЕСТВО")
+        return
+    try:
+        target_id = int(parts[1])
+        amount = int(parts[2])
+    except ValueError:
+        await message.answer("ID и количество должны быть числами.")
+        return
+    if target_id <= 0 or amount < 1 or amount > 10000:
+        await message.answer("Укажи корректный ID и количество от 1 до 10000.")
+        return
+    register_user(target_id)
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "UPDATE users SET photo_credits = photo_credits + ? WHERE user_id = ?",
+            (amount, target_id)
+        )
+    await message.answer(
+        f"✅ Пользователю <code>{target_id}</code> начислено {amount} генераций.\\n"
+        f"Новый баланс: {get_photo_credits(target_id)}",
+        parse_mode="HTML"
+    )
+
 # ========== START ==========
 
 @dp.message(CommandStart())
