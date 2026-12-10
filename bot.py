@@ -232,13 +232,26 @@ def reserve_photo(user_id):
         if paid_count > 0:
             conn.execute("UPDATE users SET photo_credits = photo_credits - 1 WHERE user_id = ?", (user_id,))
             return {"kind":"paid","free":0,"paid":paid_count-1}
+        coin_row = conn.execute("SELECT coins FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if coin_row and coin_row[0] >= COINS_PER_PHOTO:
+            conn.execute("UPDATE users SET coins = coins - ? WHERE user_id = ?", (COINS_PER_PHOTO, user_id))
+            conn.execute("INSERT INTO coin_transactions VALUES (?,?,?,?,?,?,?)",
+                         ("photo:" + uuid.uuid4().hex, user_id, -COINS_PER_PHOTO,
+                          "spend", "Генерация фото", None, int(time.time())))
+            return {"kind":"coins","free":0,"paid":paid_count}
         return None
 
 
 def refund_photo(user_id, kind):
     with sqlite3.connect(DB) as conn:
-        field = "free_photos" if kind == "free" else "photo_credits"
-        conn.execute(f"UPDATE users SET {field} = {field} + 1 WHERE user_id = ?", (user_id,))
+        if kind == "coins":
+            conn.execute("UPDATE users SET coins = coins + ? WHERE user_id = ?", (COINS_PER_PHOTO, user_id))
+            conn.execute("INSERT INTO coin_transactions VALUES (?,?,?,?,?,?,?)",
+                         ("refund:" + uuid.uuid4().hex, user_id, COINS_PER_PHOTO,
+                          "refund", "Возврат за неудачную генерацию", None, int(time.time())))
+        else:
+            field = "free_photos" if kind == "free" else "photo_credits"
+            conn.execute(f"UPDATE users SET {field} = {field} + 1 WHERE user_id = ?", (user_id,))
 
 
 def get_photo_credits(user_id):
@@ -1079,10 +1092,34 @@ async def premium(call: CallbackQuery):
         await call.message.answer(
             "💎 KYLE AI PREMIUM\n\n🧠 Расширенный режим ИИ: глубокий разбор и пошаговые решения\n💬 Ответы ИИ до 2 раз длиннее\n🧠 Контекст до 12 последних диалогов\n💡 Практические рекомендации и примеры\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
+                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")],
+                [InlineKeyboardButton(text="🪙 Оформить за 4 990 монет / 30 дней", callback_data="premium:coins")]
             ])
         )
     await call.answer()
+
+
+@dp.callback_query(F.data == "premium:coins")
+async def subscribe_premium_coins(call: CallbackQuery):
+    user_id = call.from_user.id
+    if is_user_blocked(user_id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
+    if is_premium(user_id):
+        await call.answer("У тебя уже активен Premium.", show_alert=True)
+        return
+    register_user(user_id)
+    done, expires_at = activate_premium_with_coins(user_id)
+    if not done:
+        await call.answer("Недостаточно монет.", show_alert=True)
+        await call.message.answer("Для Premium нужно 4 990 🪙. Пополни баланс в профиле.")
+        return
+    await call.message.answer(
+        "💎 KYLE AI PREMIUM активирован за монетки!\n"
+        "Действует до: " + time.strftime("%d.%m.%Y", time.localtime(expires_at)) +
+        "\n📸 Начислено 30 дополнительных генераций."
+    )
+    await call.answer("Premium активирован!")
 
 
 @dp.callback_query(F.data == "premium:subscribe")
@@ -1211,7 +1248,8 @@ async def keyboard_premium(message: Message):
             "⚡ Premium-статус\n\n"
             "Стоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
+                [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")],
+                [InlineKeyboardButton(text="🪙 Оформить за 4 990 монет / 30 дней", callback_data="premium:coins")]
             ])
         )
 
