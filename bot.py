@@ -996,11 +996,62 @@ def rewrite_image_prompt_safely(original_prompt):
 # ========== ГОЛОСОВОЙ ПОМОЩНИК KYLE VOICE ==========
 
 def transcribe_voice(audio_bytes):
-    """Распознаёт Telegram voice message через Gemini и возвращает только текст."""
+    """Распознаёт Telegram voice через Cloudflare Whisper; Gemini оставлен резервом."""
     if len(audio_bytes) > 20 * 1024 * 1024:
         raise RuntimeError("Голосовое сообщение слишком большое. Отправь запись покороче.")
 
-    payload = {
+    if CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID:
+        cf_url = (
+            "https://api.cloudflare.com/client/v4/accounts/"
+            + CLOUDFLARE_ACCOUNT_ID
+            + "/ai/run/@cf/openai/whisper-large-v3-turbo"
+        )
+        cf_payload = {
+            "audio": base64.b64encode(audio_bytes).decode("ascii"),
+            "task": "transcribe",
+            "language": "ru"
+        }
+        cf_request = urllib.request.Request(
+            cf_url,
+            data=json.dumps(cf_payload).encode("utf-8"),
+            headers={
+                "Authorization": "Bearer " + CLOUDFLARE_API_TOKEN,
+                "Content-Type": "application/json"
+            },
+            method="POST"
+        )
+        try:
+            print("Voice transcription: trying Cloudflare Whisper")
+            with urllib.request.urlopen(cf_request, timeout=120) as response:
+                cf_result = json.loads(response.read().decode("utf-8"))
+
+            if not cf_result.get("success", True):
+                raise RuntimeError(
+                    "Cloudflare Whisper API error: "
+                    + json.dumps(cf_result.get("errors", []), ensure_ascii=False)[:500]
+                )
+
+            result_data = cf_result.get("result") or {}
+            transcript = (
+                result_data.get("text")
+                or (result_data.get("transcription_info") or {}).get("text")
+                or ""
+            ).strip()
+            if transcript:
+                print("Voice transcription succeeded with Cloudflare Whisper")
+                return transcript[:5000]
+            print("Cloudflare Whisper returned an empty transcript:", str(cf_result)[:700])
+        except Exception as error:
+            print("Cloudflare Whisper transcription error:", repr(error))
+    else:
+        print("Cloudflare voice transcription skipped: credentials are not configured")
+
+    # Gemini — резервный вариант на случай проблем с Cloudflare.
+    gemini_url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL + ":generateContent?" + urlencode({"key": GEMINI_API_KEY})
+    )
+    gemini_payload = {
         "contents": [{
             "role": "user",
             "parts": [
@@ -1018,69 +1069,42 @@ def transcribe_voice(audio_bytes):
         "generationConfig": {"temperature": 0, "maxOutputTokens": 700}
     }
 
-    # Для распознавания используем отдельную модель и запасные модели,
-    # чтобы сбой одной модели не ломал голосовой режим целиком.
-    preferred_model = os.getenv("VOICE_GEMINI_MODEL", "gemini-3.8-flash")
-    models_to_try = []
-    for model_name in (preferred_model, "gemini-3.6-flash", GEMINI_MODEL):
-        if model_name and model_name not in models_to_try:
-            models_to_try.append(model_name)
-
-    result = None
-    last_status = None
-    for model_name in models_to_try:
-        model_url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            + model_name + ":generateContent?" + urlencode({"key": GEMINI_API_KEY})
+    for attempt in range(2):
+        request = urllib.request.Request(
+            gemini_url, data=json.dumps(gemini_payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST"
         )
-        model_succeeded = False
-
-        for attempt in range(2):
-            request = urllib.request.Request(
-                model_url, data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"}, method="POST"
+        try:
+            print(f"Gemini voice fallback: attempt {attempt + 1}")
+            with urllib.request.urlopen(request, timeout=90) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            candidates = result.get("candidates", [])
+            parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+            transcript = " ".join(part.get("text", "") for part in parts).strip()
+            transcript = re.sub(
+                r"^\\s*\\x60{3}.*?\\n|\\n\\s*\\x60{3}\\s*$",
+                "", transcript, flags=re.S
             )
-            try:
-                print(f"Gemini voice transcription: model={model_name}, attempt={attempt + 1}")
-                with urllib.request.urlopen(request, timeout=90) as response:
-                    result = json.loads(response.read().decode("utf-8"))
-                model_succeeded = True
-                break
-            except urllib.error.HTTPError as error:
-                details = error.read().decode("utf-8", errors="replace")
-                last_status = error.code
-                print(
-                    "Gemini transcription HTTP error:",
-                    model_name, error.code, details[:700]
+            if transcript and "[РЕЧЬ НЕ РАСПОЗНАНА]" not in transcript.upper():
+                return transcript[:5000]
+            raise RuntimeError("Gemini не вернул распознанный текст.")
+        except urllib.error.HTTPError as error:
+            details = error.read().decode("utf-8", errors="replace")
+            print("Gemini voice fallback HTTP error:", error.code, details[:700])
+            if error.code not in (429, 500, 502, 503, 504) or attempt == 1:
+                raise RuntimeError(
+                    f"Распознавание временно недоступно (Cloudflare и Gemini HTTP {error.code})."
                 )
-                if error.code not in (429, 500, 502, 503, 504):
-                    raise RuntimeError(
-                        f"Ошибка распознавания голоса (Gemini HTTP {error.code})."
-                    )
-                if attempt == 0:
-                    time.sleep(3)
-            except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
-                print("Gemini transcription connection error:", model_name, repr(error))
-                if attempt == 0:
-                    time.sleep(3)
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as error:
+            print("Gemini voice fallback connection error:", repr(error))
+            if attempt == 1:
+                raise RuntimeError(
+                    "Распознавание временно недоступно через Cloudflare и Gemini."
+                )
+        if attempt == 0:
+            time.sleep(3)
 
-        if model_succeeded:
-            break
-
-    if result is None:
-        suffix = f" (последняя ошибка HTTP {last_status})" if last_status else ""
-        raise RuntimeError(
-            "Сервис распознавания речи временно недоступен на резервных моделях"
-            + suffix + ". Попробуй позже."
-        )
-
-    candidates = result.get("candidates", [])
-    parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
-    transcript = " ".join(part.get("text", "") for part in parts).strip()
-    transcript = re.sub(r"^\s*\x60{3}.*?\n|\n\s*\x60{3}\s*$", "", transcript, flags=re.S)
-    if not transcript or "[РЕЧЬ НЕ РАСПОЗНАНА]" in transcript.upper():
-        raise RuntimeError("Я не расслышал речь. Попробуй записать голосовое ещё раз.")
-    return transcript[:5000]
+    raise RuntimeError("Не удалось распознать речь. Попробуй отправить голосовое ещё раз.")
 
 
 async def synthesize_voice(text):
