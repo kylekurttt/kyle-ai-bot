@@ -53,6 +53,13 @@ PHOTO_PACKS = {
  "pro":{"title":"PRO — 30 генераций","stars":120,"credits":30},
  "ultra":{"title":"ULTRA — 100 генераций","stars":350,"credits":100},
 }
+COIN_PACKS = {
+ "mini":{"title":"MINI — 500 KYLE COINS","stars":50,"coins":500},
+ "plus":{"title":"PLUS — 1 200 KYLE COINS","stars":100,"coins":1200},
+ "max":{"title":"MAX — 3 000 KYLE COINS","stars":200,"coins":3000},
+}
+COINS_PER_PHOTO = 100
+PREMIUM_COIN_PRICE = 4990
 
 if not TOKEN:
     raise RuntimeError("BOT_TOKEN не задан")
@@ -132,6 +139,12 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN photo_credits INTEGER NOT NULL DEFAULT 0")
         if "is_blocked" not in columns:
             conn.execute("ALTER TABLE users ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0")
+        if "coins" not in columns:
+            conn.execute("ALTER TABLE users ADD COLUMN coins INTEGER NOT NULL DEFAULT 0")
+        conn.execute("""CREATE TABLE IF NOT EXISTS coin_transactions (
+            transaction_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, amount INTEGER NOT NULL,
+            kind TEXT NOT NULL, description TEXT NOT NULL, payment_charge_id TEXT UNIQUE,
+            created_at INTEGER NOT NULL)""")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS premium_subscriptions (user_id INTEGER PRIMARY KEY, telegram_payment_charge_id TEXT NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)
         """)
@@ -232,6 +245,50 @@ def get_photo_credits(user_id):
     with sqlite3.connect(DB) as conn:
         row = conn.execute("SELECT photo_credits FROM users WHERE user_id = ?", (user_id,)).fetchone()
     return row[0] if row else 0
+
+
+def get_coins(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT coins FROM users WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row else 0
+
+
+def record_coin_topup(user_id, pack_id, payment):
+    pack = COIN_PACKS.get(pack_id)
+    if not pack or payment.currency != "XTR" or payment.total_amount != pack["stars"]:
+        raise ValueError("Invalid coin top-up payment")
+    with sqlite3.connect(DB) as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO coin_transactions VALUES (?,?,?,?,?,?,?)",
+            (payment.telegram_payment_charge_id, user_id, pack["coins"], "topup",
+             "Пополнение KYLE COINS: " + pack["title"],
+             payment.telegram_payment_charge_id, int(time.time()))
+        )
+        if cur.rowcount == 0:
+            return False
+        conn.execute("UPDATE users SET coins = coins + ? WHERE user_id = ?", (pack["coins"], user_id))
+    return True
+
+
+def activate_premium_with_coins(user_id):
+    now = int(time.time())
+    with sqlite3.connect(DB) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT coins FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not row or row[0] < PREMIUM_COIN_PRICE:
+            return False, 0
+        current = conn.execute("SELECT expires_at FROM premium_subscriptions WHERE user_id = ?", (user_id,)).fetchone()
+        expires_at = max(now, current[0] if current else 0) + 30 * 24 * 60 * 60
+        txid = "coins:" + uuid.uuid4().hex
+        conn.execute("UPDATE users SET coins = coins - ?, photo_credits = photo_credits + 30 WHERE user_id = ?",
+                     (PREMIUM_COIN_PRICE, user_id))
+        conn.execute("INSERT INTO coin_transactions VALUES (?,?,?,?,?,?,?)",
+                     (txid, user_id, -PREMIUM_COIN_PRICE, "premium", "KYLE AI PREMIUM на 30 дней", None, now))
+        conn.execute("""INSERT INTO premium_subscriptions VALUES (?,?,?,?)
+            ON CONFLICT(user_id) DO UPDATE SET telegram_payment_charge_id=excluded.telegram_payment_charge_id,
+            expires_at=excluded.expires_at, updated_at=excluded.updated_at""",
+            (user_id, txid, expires_at, now))
+    return True, expires_at
 
 
 def get_premium_expiry(user_id):
@@ -888,6 +945,15 @@ async def photo(call: CallbackQuery):
 
 # ========== ПОКУПКА ГЕНЕРАЦИЙ ==========
 
+def coin_packs_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="MINI — 500 🪙 · 50 ⭐", callback_data="coins_pack:mini")],
+        [InlineKeyboardButton(text="PLUS — 1 200 🪙 · 100 ⭐", callback_data="coins_pack:plus")],
+        [InlineKeyboardButton(text="MAX — 3 000 🪙 · 200 ⭐", callback_data="coins_pack:max")],
+        [InlineKeyboardButton(text="⬅️ В профиль", callback_data="profile")]
+    ])
+
+
 def packs_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="START — 10 фото · 50 ⭐", callback_data="pack:start")],
@@ -901,6 +967,32 @@ def packs_menu():
 async def buy(call: CallbackQuery):
     await call.message.answer("💳 Пакеты KYLE AI\nSTART: 10 фото — 50 ⭐\nPRO: 30 фото — 120 ⭐\nULTRA: 100 фото — 350 ⭐", reply_markup=packs_menu())
     await call.answer()
+
+
+@dp.callback_query(F.data == "coins:topup")
+async def show_coin_packs(call: CallbackQuery):
+    await call.message.answer("🪙 ПОПОЛНЕНИЕ KYLE COINS\nОплата пакетов — Telegram Stars.", reply_markup=coin_packs_menu())
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("coins_pack:"))
+async def send_coin_invoice(call: CallbackQuery):
+    user_id = call.from_user.id
+    if is_user_blocked(user_id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
+    pack_id = call.data.split(":", 1)[1]
+    pack = COIN_PACKS.get(pack_id)
+    if not pack:
+        await call.answer("Пакет не найден.", show_alert=True)
+        return
+    payload = f"kylecoins:{user_id}:{pack_id}:{uuid.uuid4().hex}"
+    await bot.send_invoice(chat_id=user_id, title=pack["title"],
+        description=f"Пополнение на {pack['coins']} KYLE COINS",
+        payload=payload, provider_token="", currency="XTR",
+        prices=[LabeledPrice(label=pack["title"], amount=pack["stars"])],
+        start_parameter=f"kylecoins_{pack_id}")
+    await call.answer("Счёт отправлен")
 
 
 @dp.callback_query(F.data.startswith("pack:"))
@@ -930,6 +1022,9 @@ async def process_pre_checkout(query):
         parts = query.invoice_payload.split(":")
         if len(parts) == 3 and parts[0] == "kylepremium":
             valid = int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == 499
+        elif len(parts) == 4 and parts[0] == "kylecoins":
+            pack = COIN_PACKS.get(parts[2])
+            valid = bool(pack and int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == pack["stars"])
         else:
             pack = PHOTO_PACKS.get(parts[2]) if len(parts) == 4 and parts[0] == "kyleai" else None
             valid = bool(pack and int(parts[1]) == query.from_user.id and query.currency == "XTR" and query.total_amount == pack["stars"])
@@ -943,6 +1038,13 @@ async def successful_payment(message: Message):
     payment = message.successful_payment
     try:
         parts = payment.invoice_payload.split(":")
+        if len(parts) == 4 and parts[0] == "kylecoins" and int(parts[1]) == message.from_user.id:
+            pack_id = parts[2]
+            if not record_coin_topup(message.from_user.id, pack_id, payment):
+                await message.answer("Это пополнение уже обработано.")
+                return
+            await message.answer(f"🪙 Начислено {COIN_PACKS[pack_id]['coins']} KYLE COINS!\nБаланс: {get_coins(message.from_user.id)} 🪙")
+            return
         if len(parts) == 3 and parts[0] == "kylepremium" and int(parts[1]) == message.from_user.id:
             done, expires_at = record_premium_payment(message.from_user.id, payment)
             if not done:
@@ -1020,7 +1122,12 @@ async def profile(call: CallbackQuery):
         f"ID: {user_id}\n"
         f"Бесплатных генераций: {get_free_photos(user_id)}\n"
         f"Купленных генераций: {get_photo_credits(user_id)}\n"
-        + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}" if is_premium(user_id) else "Статус: KYLE AI USER")
+        f"Баланс: {get_coins(user_id)} 🪙 KYLE COINS\n"
+        + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}" if is_premium(user_id) else "Статус: KYLE AI USER"),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🪙 Пополнить монетки", callback_data="coins:topup")],
+            [InlineKeyboardButton(text="📜 История операций", callback_data="coins:history")]
+        ])
     )
     await call.answer()
 
@@ -1109,6 +1216,21 @@ async def keyboard_premium(message: Message):
         )
 
 
+@dp.callback_query(F.data == "coins:history")
+async def coin_history(call: CallbackQuery):
+    with sqlite3.connect(DB) as conn:
+        rows = conn.execute("SELECT amount, description, created_at FROM coin_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT 10", (call.from_user.id,)).fetchall()
+    if not rows:
+        await call.message.answer("📜 История операций пока пуста.")
+    else:
+        lines = ["📜 ПОСЛЕДНИЕ ОПЕРАЦИИ KYLE COINS"]
+        for amount, description, created_at in rows:
+            sign = "+" if amount > 0 else ""
+            lines.append(f"{time.strftime('%d.%m %H:%M', time.localtime(created_at))} · {sign}{amount} 🪙 · {description}")
+        await call.message.answer("\n".join(lines))
+    await call.answer()
+
+
 @dp.message(F.text == "👤 Мой профиль")
 async def keyboard_profile(message: Message):
     user_id = message.from_user.id
@@ -1118,6 +1240,7 @@ async def keyboard_profile(message: Message):
         f"ID: {user_id}\n"
         f"Бесплатных генераций: {get_free_photos(user_id)}\n"
         f"Купленных генераций: {get_photo_credits(user_id)}\n"
+        f"Баланс: {get_coins(user_id)} 🪙 KYLE COINS\n"
         + (f"Статус: 💎 KYLE AI PREMIUM до {time.strftime('%d.%m.%Y', time.localtime(get_premium_expiry(user_id)))}"
            if is_premium(user_id) else "Статус: KYLE AI USER"),
         reply_markup=main_keyboard()
