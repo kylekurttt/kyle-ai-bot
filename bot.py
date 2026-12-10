@@ -886,7 +886,7 @@ async def premium(call: CallbackQuery):
         await call.message.answer("💎 KYLE AI PREMIUM активен до " + time.strftime("%d.%m.%Y", time.localtime(expiry)) + ".\nАвтопродление управляется в Telegram.")
     else:
         await call.message.answer(
-            "💎 KYLE AI PREMIUM\n\n🧠 Ответы ИИ до 2 раз длиннее\n🧠 Память чата до 12 последних диалогов\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
+            "💎 KYLE AI PREMIUM\n\n🧠 Расширенный режим ИИ: глубокий разбор и пошаговые решения\n💬 Ответы ИИ до 2 раз длиннее\n🧠 Контекст до 12 последних диалогов\n💡 Практические рекомендации и примеры\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
             ])
