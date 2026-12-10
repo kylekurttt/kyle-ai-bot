@@ -1242,6 +1242,7 @@ async def photo(call: CallbackQuery):
     user_id = call.from_user.id
     register_user(user_id)
     set_user_mode(user_id, "photo")
+    clear_photo_dialog(user_id)
     await call.message.answer(
         f"📸 Бесплатных генераций: {get_free_photos(user_id)}\n"
         f"💳 Купленных генераций: {get_photo_credits(user_id)}\n"
@@ -1664,6 +1665,7 @@ async def keyboard_photo(message: Message):
         return
     register_user(user_id)
     set_user_mode(user_id, "photo")
+    clear_photo_dialog(user_id)
     PENDING_EDIT_IMAGES.pop(user_id, None)
     await message.answer(
         f"📸 Бесплатных генераций: {get_free_photos(user_id)}\n"
@@ -1765,6 +1767,7 @@ async def receive_photo_for_edit(message: Message):
         await message.answer("Сначала выбери в меню «📸 Создать фото», затем отправь фотографию для редактирования.")
         return
 
+    clear_photo_dialog(user_id)
     status = await message.answer("📥 Получаю исходную фотографию...")
     try:
         photo_file = await bot.get_file(message.photo[-1].file_id)
