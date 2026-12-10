@@ -631,7 +631,7 @@ async def testcredits(message: Message):
             (amount, message.from_user.id)
         )
     await message.answer(
-        f"🧪 Тестовые генерации начислены: {amount}\\n"
+        f"🧪 Тестовые генерации начислены: {amount}\n"
         f"Баланс купленных генераций: {get_photo_credits(message.from_user.id)}"
     )
 
