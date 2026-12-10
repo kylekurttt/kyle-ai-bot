@@ -4,7 +4,7 @@ import json
 import re
 import asyncio
 import io
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageFilter
 from docx import Document
 from docx.shared import Pt, Cm
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -201,6 +201,13 @@ def init_db():
                 last_activity INTEGER NOT NULL DEFAULT 0
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS pending_previews (
+                user_id INTEGER PRIMARY KEY,
+                image_blob BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """)
 
 
 def set_user_mode(user_id, mode):
@@ -321,6 +328,77 @@ def get_coins(user_id):
     with sqlite3.connect(DB) as conn:
         row = conn.execute("SELECT coins FROM users WHERE user_id = ?", (user_id,)).fetchone()
     return row[0] if row else 0
+
+
+def save_pending_preview(user_id, image_bytes):
+    """Сохраняет оригинал одного ожидающего разблокировки изображения."""
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT INTO pending_previews (user_id, image_blob, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET image_blob=excluded.image_blob, created_at=excluded.created_at",
+            (user_id, sqlite3.Binary(image_bytes), int(time.time()))
+        )
+
+
+def get_pending_preview(user_id):
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute(
+            "SELECT image_blob, created_at FROM pending_previews WHERE user_id = ?",
+            (user_id,)
+        ).fetchone()
+        if not row:
+            return None
+        # Предпросмотр действует 24 часа.
+        if int(time.time()) - row[1] > 24 * 60 * 60:
+            conn.execute("DELETE FROM pending_previews WHERE user_id = ?", (user_id,))
+            return None
+        return bytes(row[0])
+
+
+def delete_pending_preview(user_id):
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM pending_previews WHERE user_id = ?", (user_id,))
+
+
+def consume_photo_credit(user_id):
+    with sqlite3.connect(DB) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT photo_credits FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not row or row[0] < 1:
+            return False
+        conn.execute("UPDATE users SET photo_credits = photo_credits - 1 WHERE user_id = ?", (user_id,))
+        return True
+
+
+def make_blurred_preview(image_bytes):
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        preview = ImageOps.exif_transpose(source).convert("RGB")
+        preview.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+        preview = preview.filter(ImageFilter.GaussianBlur(radius=24))
+        output = io.BytesIO()
+        preview.save(output, format="JPEG", quality=78, optimize=True)
+        return output.getvalue()
+
+
+async def unlock_pending_preview(user_id, chat_id):
+    original = get_pending_preview(user_id)
+    if not original:
+        return False
+    if not consume_photo_credit(user_id):
+        return False
+    try:
+        await bot.send_photo(
+            chat_id,
+            BufferedInputFile(original, filename="kyle-ai-original.png"),
+            caption="🔓 Готово! Вот твоё исходное изображение в полном качестве."
+        )
+        delete_pending_preview(user_id)
+        return True
+    except Exception:
+        # Если Telegram не принял отправку, возвращаем списанную генерацию.
+        with sqlite3.connect(DB) as conn:
+            conn.execute("UPDATE users SET photo_credits = photo_credits + 1 WHERE user_id = ?", (user_id,))
+        raise
 
 
 def record_coin_topup(user_id, pack_id, payment):
@@ -1093,6 +1171,21 @@ def packs_menu():
     ])
 
 
+@dp.callback_query(F.data == "preview:buy")
+async def buy_for_preview(call: CallbackQuery):
+    if is_user_blocked(call.from_user.id):
+        await call.answer("⛔ Доступ ограничен.", show_alert=True)
+        return
+    if not get_pending_preview(call.from_user.id):
+        await call.answer("Срок хранения предпросмотра истёк. Создай новое изображение.", show_alert=True)
+        return
+    await call.message.answer(
+        "💳 Выбери пакет. После успешной оплаты KYLE AI автоматически отправит сохранённый оригинал, списав одну генерацию из пакета.",
+        reply_markup=packs_menu()
+    )
+    await call.answer()
+
+
 @dp.callback_query(F.data == "buy")
 async def buy(call: CallbackQuery):
     await call.message.answer("💳 Пакеты KYLE AI\nSTART: 10 фото — 50 ⭐\nPRO: 30 фото — 120 ⭐\nULTRA: 100 фото — 350 ⭐", reply_markup=packs_menu())
@@ -1189,7 +1282,12 @@ async def successful_payment(message: Message):
         if not record_successful_payment(message.from_user.id, pack_id, payment):
             await message.answer("Этот платёж уже обработан.")
             return
-        await message.answer(f"🎉 Оплата прошла! Начислено генераций: {PHOTO_PACKS[pack_id]['credits']} 📸\nБаланс: {get_photo_credits(message.from_user.id)}")
+        unlocked = await unlock_pending_preview(message.from_user.id, message.chat.id)
+        await message.answer(
+            f"🎉 Оплата прошла! Начислено генераций: {PHOTO_PACKS[pack_id]['credits']} 📸\n"
+            f"Баланс: {get_photo_credits(message.from_user.id)}"
+            + ("\n🔓 Одна генерация использована для открытия сохранённого оригинала." if unlocked else "")
+        )
     except Exception as error:
         print("Payment delivery error:", repr(error))
         await message.answer("⚠️ Платёж получен, но начисление не завершилось. Обратись в поддержку с чеком Telegram.")
@@ -1649,7 +1747,38 @@ async def handle_text(message: Message):
 
         reservation = reserve_photo(user_id)
         if reservation is None:
-            await message.answer("🎁 Генерации закончились. Купи пакет через кнопку «💳 Купить генерации» в меню.")
+            existing_preview = get_pending_preview(user_id)
+            if existing_preview:
+                blurred = await asyncio.to_thread(make_blurred_preview, existing_preview)
+                await message.answer_photo(
+                    BufferedInputFile(blurred, filename="kyle-ai-preview.jpg"),
+                    caption="🔒 У тебя уже есть готовое фото в ожидании разблокировки. Купи пакет генераций — и я отправлю именно оригинал, без повторной генерации.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="💳 Купить генерации и открыть фото", callback_data="preview:buy")]
+                    ])
+                )
+                return
+            status_preview = await message.answer("🎨 Бесплатные попытки закончились. Создаю изображение для предпросмотра...")
+            try:
+                reference_image = PENDING_EDIT_IMAGES.get(user_id)
+                preview_original = await asyncio.to_thread(call_cloudflare_image, user_text, reference_image)
+                save_pending_preview(user_id, preview_original)
+                blurred = await asyncio.to_thread(make_blurred_preview, preview_original)
+                await status_preview.delete()
+                await message.answer_photo(
+                    BufferedInputFile(blurred, filename="kyle-ai-preview.jpg"),
+                    caption="🔒 Предпросмотр готов!
+
+Чтобы увидеть это же изображение в полном качестве, купи пакет генераций. Оригинал сохранён на 24 часа — повторно генерировать не придётся.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [InlineKeyboardButton(text="💳 Купить генерации и открыть фото", callback_data="preview:buy")]
+                    ])
+                )
+                if reference_image:
+                    PENDING_EDIT_IMAGES.pop(user_id, None)
+            except Exception as error:
+                print("Blur preview generation error:", repr(error))
+                await status_preview.edit_text("⚠️ Не удалось подготовить предпросмотр. Попробуй позже.")
             return
 
         reference_image = PENDING_EDIT_IMAGES.get(user_id)
