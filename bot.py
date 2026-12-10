@@ -545,16 +545,16 @@ async def admin_actions(call: CallbackQuery):
                 f"🎁 Бесплатных генераций на балансах: {free_left}\n"
                 f"📸 Купленных генераций на балансах: {paid_left}\n"
                 f"💳 Успешных платежей: {payments[0]}\n"
-                f"⭐ Получено Telegram Stars: {payments[1]}\\n"
+                f"⭐ Получено Telegram Stars: {payments[1]}\n"
                 f"🚫 Заблокировано пользователей: {blocked_count}",
                 reply_markup=admin_menu()
             )
 
     elif action == "access":
         await call.message.edit_text(
-            "🚫 УПРАВЛЕНИЕ ДОСТУПОМ\\n\\n"
-            "Заблокировать: /ban TELEGRAM_ID\\n"
-            "Разблокировать: /unban TELEGRAM_ID\\n\\n"
+            "🚫 УПРАВЛЕНИЕ ДОСТУПОМ\n\n"
+            "Заблокировать: /ban TELEGRAM_ID\n"
+            "Разблокировать: /unban TELEGRAM_ID\n\n"
             "Блокировка запрещает ИИ-чат, генерацию и покупку пакетов.",
             reply_markup=admin_menu()
         )
