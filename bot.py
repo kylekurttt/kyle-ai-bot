@@ -983,6 +983,7 @@ async def chat(call: CallbackQuery):
         "Я постараюсь помочь тебе.\n\n"
         "Для возврата в меню напиши /menu"
     )
+    schedule_chat_idle_check(call.from_user.id, call.message.chat.id)
 
     await call.answer()
 
@@ -1279,6 +1280,7 @@ async def keyboard_chat(message: Message):
     PENDING_EDIT_IMAGES.pop(message.from_user.id, None)
     set_user_mode(message.from_user.id, "chat")
     await message.answer("🧠 KYLE AI готов к общению! Напиши свой вопрос.", reply_markup=main_keyboard())
+    schedule_chat_idle_check(message.from_user.id, message.chat.id)
 
 
 @dp.message(F.text == "📸 Создать фото")
