@@ -297,7 +297,7 @@ def menu():
 
 # ========== GEMINI API ==========
 
-def call_gemini(history):
+def call_gemini(history, max_output_tokens=1200):
 
     url = (
         "https://generativelanguage.googleapis.com/"
@@ -314,7 +314,7 @@ def call_gemini(history):
         "contents": history,
         "generationConfig": {
             "temperature": 0.7,
-            "maxOutputTokens": 1200
+            "maxOutputTokens": max_output_tokens
         }
     }
 
@@ -479,7 +479,7 @@ def rewrite_image_prompt_safely(original_prompt):
 
 # ========== ОБЩЕНИЕ С ИИ ==========
 
-async def ask_gemini(user_id, text):
+async def ask_gemini(user_id, text, premium=False):
 
     lock = USER_LOCKS.setdefault(
         user_id,
@@ -498,13 +498,15 @@ async def ask_gemini(user_id, text):
             "parts": [{"text": text}]
         })
 
-        history[:] = history[-12:]
+        history_limit = 24 if premium else 12
+        history[:] = history[-history_limit:]
 
         try:
 
             answer = await asyncio.to_thread(
                 call_gemini,
-                history.copy()
+                history.copy(),
+                2400 if premium else 1200
             )
 
             history.append({
@@ -867,7 +869,7 @@ async def premium(call: CallbackQuery):
         await call.message.answer("💎 KYLE AI PREMIUM активен до " + time.strftime("%d.%m.%Y", time.localtime(expiry)) + ".\nАвтопродление управляется в Telegram.")
     else:
         await call.message.answer(
-            "💎 KYLE AI PREMIUM\n\n🧠 Расширенные возможности ИИ\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
+            "💎 KYLE AI PREMIUM\n\n🧠 Ответы ИИ до 2 раз длиннее\n🧠 Память чата до 12 последних диалогов\n📸 30 дополнительных генераций каждый месяц\n⚡ Premium-статус\n\nСтоимость: 499 ⭐ за 30 дней.\nПодписка автоматически продлевается через Telegram Stars.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="💎 Оформить за 499 ⭐ / месяц", callback_data="premium:subscribe")]
             ])
@@ -943,7 +945,8 @@ async def handle_text(message: Message):
 
             answer = await ask_gemini(
                 user_id,
-                user_text
+                user_text,
+                premium=is_premium(user_id)
             )
 
             await status.delete()
