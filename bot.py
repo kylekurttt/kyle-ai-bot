@@ -1767,9 +1767,11 @@ async def handle_text(message: Message):
                 await status_preview.delete()
                 await message.answer_photo(
                     BufferedInputFile(blurred, filename="kyle-ai-preview.jpg"),
-                    caption="🔒 Предпросмотр готов!
-
-Чтобы увидеть это же изображение в полном качестве, купи пакет генераций. Оригинал сохранён на 24 часа — повторно генерировать не придётся.",
+                    caption=(
+                        "🔒 Предпросмотр готов!\n\n"
+                        "Чтобы увидеть это же изображение в полном качестве, купи пакет генераций. "
+                        "Оригинал сохранён на 24 часа — повторно генерировать не придётся."
+                    ),
                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                         [InlineKeyboardButton(text="💳 Купить генерации и открыть фото", callback_data="preview:buy")]
                     ])
