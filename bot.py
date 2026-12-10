@@ -522,10 +522,14 @@ def call_cloudflare_image(prompt, input_image=None):
 
 def menu():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🧠 ИИ-чат", callback_data="chat")],
-        [InlineKeyboardButton(text="📸 Создать фото", callback_data="photo")],
-        [InlineKeyboardButton(text="💳 Купить генерации", callback_data="buy")],
-        [InlineKeyboardButton(text="💎 Premium", callback_data="premium")],
+        [
+            InlineKeyboardButton(text="🧠 ИИ-чат", callback_data="chat"),
+            InlineKeyboardButton(text="📸 Создать фото", callback_data="photo")
+        ],
+        [
+            InlineKeyboardButton(text="💎 PREMIUM", callback_data="premium"),
+            InlineKeyboardButton(text="🪙 Пополнить", callback_data="buy")
+        ],
         [InlineKeyboardButton(text="👤 Мой профиль", callback_data="profile")]
     ])
 
@@ -534,12 +538,28 @@ def main_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="🧠 ИИ-чат"), KeyboardButton(text="📸 Создать фото")],
-            [KeyboardButton(text="💳 Купить генерации"), KeyboardButton(text="💎 Premium")],
+            [KeyboardButton(text="💎 Premium"), KeyboardButton(text="💳 Купить генерации")],
             [KeyboardButton(text="👤 Мой профиль"), KeyboardButton(text="🏠 Главное меню")]
         ],
         resize_keyboard=True,
         is_persistent=True,
-        input_field_placeholder="Выбери функцию KYLE AI..."
+        input_field_placeholder="Напиши KYLE AI..."
+    )
+
+
+def main_menu_caption():
+    return (
+        "👑 <b>KYLE AI</b>  ·  PERSONAL AI\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "<i>Твой интеллект. Твои идеи. Твои возможности.</i>\n\n"
+        "🧠 <b>AI CHAT</b>\n"
+        "Общайся, задавай вопросы, создавай идеи и решай задачи.\n\n"
+        "📸 <b>AI STUDIO</b>\n"
+        "Создавай изображения и редактируй фотографии по своему описанию.\n\n"
+        "💎 <b>PREMIUM</b>\n"
+        "Больше возможностей и расширенный режим ИИ.\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "<i>Выбери, с чего начнём.</i>"
     )
 
 # ========== GEMINI API ==========
@@ -961,13 +981,9 @@ async def start(message: Message):
     clear_user_mode(user_id)
 
     await message.answer(
-        "👑 Добро пожаловать в KYLE AI!\n\n"
-        "Твой персональный ИИ-помощник.\n\n"
-        "🧠 Общайся с настоящим ИИ.\n"
-        "📸 Создание фотографий.\n"
-        "💎 Premium-возможности.\n\n"
-        "Выбери нужную функцию:",
-        reply_markup=main_keyboard()
+        main_menu_caption(),
+        reply_markup=main_keyboard(),
+        parse_mode="HTML"
     )
 
 # ========== ГЛАВНОЕ МЕНЮ ==========
@@ -1004,8 +1020,9 @@ async def show_menu(message: Message):
     clear_user_mode(message.from_user.id)
 
     await message.answer(
-        "👑 Главное меню KYLE AI:",
-        reply_markup=main_keyboard()
+        main_menu_caption(),
+        reply_markup=main_keyboard(),
+        parse_mode="HTML"
     )
 
 
@@ -1013,7 +1030,7 @@ async def show_menu(message: Message):
 async def back_to_main_menu(call: CallbackQuery):
     clear_user_mode(call.from_user.id)
     PENDING_EDIT_IMAGES.pop(call.from_user.id, None)
-    await call.message.answer("🏠 Главное меню KYLE AI. Все функции теперь под рукой:", reply_markup=main_keyboard())
+    await call.message.answer(main_menu_caption(), reply_markup=main_keyboard(), parse_mode="HTML")
     await call.answer()
 
 
@@ -1426,7 +1443,7 @@ async def keyboard_profile(message: Message):
 async def keyboard_main_menu(message: Message):
     clear_user_mode(message.from_user.id)
     PENDING_EDIT_IMAGES.pop(message.from_user.id, None)
-    await message.answer("🏠 Главное меню KYLE AI. Выбери нужную функцию:", reply_markup=main_keyboard())
+    await message.answer(main_menu_caption(), reply_markup=main_keyboard(), parse_mode="HTML")
 
 
 @dp.message(F.photo)
