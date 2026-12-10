@@ -1,6 +1,7 @@
 
 import os
 import json
+import re
 import asyncio
 import sqlite3
 import urllib.request
@@ -982,6 +983,21 @@ async def profile(call: CallbackQuery):
     )
     await call.answer()
 
+def clean_markdown_for_telegram(text):
+    """Убирает Markdown-разметку Gemini, чтобы Telegram не показывал служебные символы."""
+    text = re.sub(r"\`\`\`[^\n]*\n?", "", text)
+    text = text.replace("```", "")
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = re.sub(r"(?m)^\s*[-*+]\s+", "• ", text)
+    text = re.sub(r"\*\*(.*?)\*\*|__(.*?)__", lambda m: m.group(1) or m.group(2), text, flags=re.DOTALL)
+    text = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"\1", text, flags=re.DOTALL)
+    text = re.sub(r"(?<!_)_(?!_)(.+?)(?<!_)_(?!_)", r"\1", text, flags=re.DOTALL)
+    text = re.sub(r"~~(.*?)~~", r"\1", text, flags=re.DOTALL)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 (\2)", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 # ========== ОБРАБОТКА СООБЩЕНИЙ ==========
 
 @dp.message(F.text)
@@ -1015,11 +1031,9 @@ async def handle_text(message: Message):
 
             await status.delete()
 
+            answer = clean_markdown_for_telegram(answer)
             for i in range(0, len(answer), 4000):
-
-                await message.answer(
-                    answer[i:i + 4000]
-                )
+                await message.answer(answer[i:i + 4000])
 
         except Exception as error:
 
